@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-11-29
+
 ### Improved
 - A `#[julia]` function or method returning `Result` or `Option` no longer runs
   the by-value check at run time on every call: its `CResult_*` / `COption_*`
@@ -3540,7 +3542,8 @@ rebuilt and a file written by `write_bindings_to_file` must be regenerated.
 - Integration tests for Rust helpers library
 - Documentation examples tests
 
-[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.6...HEAD
+[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.7...HEAD
+[0.10.7]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.3...v0.10.4
