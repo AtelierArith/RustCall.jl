@@ -188,7 +188,7 @@ functions and types. Rust names are kept.
 | `#[julia] pub struct Point` | the type `MyMath.Point`, a handle to a Rust-owned value |
 | `fn new(...) -> Self` in a `#[julia] impl` | the constructor `MyMath.Point(...)` |
 | a method taking `&self` or `&mut self` | `MyMath.method(obj, args...)` |
-| a function in the `impl` without `self` | a static method, called with the type first: `MyMath.name(MyMath.Point, args...)` ([Static methods](#Static-methods)) |
+| another associated function in the `impl` | a static method, called with the type first: `MyMath.name(MyMath.Point, args...)` ([Static methods](#Static-methods)) |
 | a `pub` field of a supported type | `obj.field`, readable and assignable |
 | a function in `#[julia] mod geometry` | `MyMath.geometry.f(...)`: one Julia submodule per Rust module |
 | `Result<T, E>`, `Option<T>` return | `RustCall.RustResult{T, E}`, `RustCall.RustOption{T}` |
@@ -722,6 +722,43 @@ A trait impl of a type declared without `#[julia]`, or of a foreign or primitive
 type, is left alone. A trait impl through a `type` alias (`impl Tr for Alias`)
 fails the scan with the alias named: the wrappers carry the alias's name and the
 scan cannot tell which struct it names. Write the struct's own name instead.
+
+### Constructors
+
+An associated function that returns `Self` or the enclosing type becomes a
+Julia constructor. The same rule applies when either type is the success
+type of a supported `Result`. Julia calls the constructor by the type's name
+regardless of the Rust function's name.
+
+```rust
+use rustcall_julia_macros::julia;
+
+#[julia]
+pub struct SampleCount {
+    pub count: usize,
+}
+
+#[julia]
+impl SampleCount {
+    #[julia]
+    pub fn from_samples(samples: &[f64]) -> Result<Self, String> {
+        if samples.is_empty() {
+            return Err("expected at least one sample".to_owned());
+        }
+        Ok(Self { count: samples.len() })
+    }
+}
+```
+
+For a fallible constructor, Julia receives a `RustCall.RustResult` whose
+success value owns the Rust object.
+
+```julia
+B = @rust_crate "/path/to/crate"
+result = B.SampleCount([1.0, 2.0])
+count = RustCall.unwrap(result).count  # 2
+RustCall.is_ok(B.SampleCount(Float64[]))  # false
+```
 
 ### Static methods
 

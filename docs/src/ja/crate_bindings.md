@@ -158,9 +158,9 @@ RustCall.boundary_report("/path/to/my_math")
 |------------|----------|
 | `#[julia] fn f(a: i32) -> i32` | 引数を変換する `MyMath.f(a)` |
 | `#[julia] pub struct Point` | Rust 値のハンドル型 `MyMath.Point` |
-| `#[julia] impl` 内の `fn new(...) -> Self` | `MyMath.Point(...)` |
+| `Self` または `Result<Self, E>` を返す関連関数 | [コンストラクタ](#Constructors) `MyMath.Point(...)` |
 | `&self` / `&mut self` メソッド | `MyMath.method(obj, args...)` |
-| `self` のない関数 | 型を先頭に渡す `MyMath.name(MyMath.Point, args...)`（[静的メソッド](#Static-methods)） |
+| その他の関連関数 | 型を先頭に渡す `MyMath.name(MyMath.Point, args...)`（[静的メソッド](#Static-methods)） |
 | 対応型の `pub` フィールド | 読み書きできる `obj.field` |
 | `#[julia] mod geometry` 内の関数 | `MyMath.geometry.f(...)` |
 | `Result<T, E>` / `Option<T>` | `RustCall.RustResult{T, E}` / `RustCall.RustOption{T}` |
@@ -448,6 +448,42 @@ build(Buf, 1) # <Buf as tr::A>::build
 トレイト名はパスの末尾です。`Self` を返す関数も `build(Buf, 1)` と元の名前で呼び、コンストラクタを上書きしません。末尾名が同じ2トレイト（`a::Tr` と `b::Tr`、`From<u8>` と `From<i32>`）が同名メソッドを生成する場合や、`A_m` が既に使われている場合は拒否します。
 
 未注釈型、外部型、基本型のトレイト impl は変更しません。型エイリアス経由の `impl Tr for Alias` は対象を判別できないため拒否します。構造体自身の名前を使ってください。
+
+### [コンストラクタ](@id Constructors)
+
+`Self` または `impl` の対象型を返す関連関数は、Julia のコンストラクタになります。
+対応する `Result` の成功型がこれらの型である場合も同じです。
+Rust 側の関数名にかかわらず、Julia では型名で呼び出します。
+
+```rust
+use rustcall_julia_macros::julia;
+
+#[julia]
+pub struct SampleCount {
+    pub count: usize,
+}
+
+#[julia]
+impl SampleCount {
+    #[julia]
+    pub fn from_samples(samples: &[f64]) -> Result<Self, String> {
+        if samples.is_empty() {
+            return Err("expected at least one sample".to_owned());
+        }
+        Ok(Self { count: samples.len() })
+    }
+}
+```
+
+失敗しうるコンストラクタは `RustCall.RustResult` を返します。
+成功時は、その値が Rust オブジェクトを所有します。
+
+```julia
+B = @rust_crate "/path/to/crate"
+result = B.SampleCount([1.0, 2.0])
+count = RustCall.unwrap(result).count  # 2
+RustCall.is_ok(B.SampleCount(Float64[]))  # false
+```
 
 ### [静的メソッド](@id Static-methods)
 
