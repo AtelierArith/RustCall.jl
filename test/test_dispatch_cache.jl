@@ -173,6 +173,32 @@ using RustCall
             @test fetch(result) == 1
         end
 
+        @testset "a generated wrapper inlines the cache hit" begin
+            # `cached_call_target` is a keyword-argument function returning an
+            # 80-byte `CallTarget`. Left out of line, every call of a generated
+            # wrapper called its keyword body and copied the record back through
+            # a return slot: 2 ns of a 9 ns call whose `ccall` is 4 ns
+            # (measured, `benchmark/benchmarks_dispatch.jl`). The hit — an atomic
+            # load and two comparisons — must be in the wrapper's own body, and
+            # only the miss (`_refresh_call_target!`) may be a call.
+            typed = code_typed(dispatch_cache_value, Tuple{})
+            @test length(typed) == 1
+            called = String[]
+            for stmt in typed[1][1].code
+                stmt isa Expr || continue
+                if stmt.head === :invoke
+                    callee = stmt.args[1]
+                    callee isa Core.CodeInstance && (callee = callee.def)
+                    callee isa Core.MethodInstance && callee.def isa Method &&
+                        push!(called, String(callee.def.name))
+                elseif stmt.head === :call && stmt.args[1] isa GlobalRef
+                    push!(called, String(stmt.args[1].name))
+                end
+            end
+            @test !any(name -> occursin("cached_call_target", name), called)
+            @test "_refresh_call_target!" in called
+        end
+
         @testset "a generic is still found on its first call in a fresh process" begin
             # `_resolve_lib` replays a precompiled caller's recorded blocks, and
             # those blocks are what register the module's generic functions. It
