@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Improved
+- A generated `#[julia]` function with scalar arguments and return no longer
+  calls out of line for its cached call target: the cache hit of
+  `cached_call_target` is inlined into the wrapper, so a warm call went from
+  9.0 ns to 7.0 ns against a 4 ns raw `ccall`. Wrappers taking `&str` or a
+  slice already inlined it and are unchanged.
+
 ## [0.10.7] - 2026-11-29
 
 ### Improved
