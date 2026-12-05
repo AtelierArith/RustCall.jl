@@ -130,8 +130,16 @@ artifact epoch it was resolved at still stands.
 The fast path is an atomic load, an integer comparison and nothing else — no
 lock, which is what lets `@rust` calls from several threads proceed at once
 instead of queueing on `REGISTRY_LOCK`.
+
+`@inline`, because that sentence is only true inlined. This is a keyword-argument
+function returning an 80-byte `CallTarget`; out of line, every call of a
+generated wrapper was a real call into its keyword body that copied the whole
+record back through a return slot — 2 ns in front of a 4 ns `ccall` (measured).
+Inlined, the keyword arguments are constants of the call site, so the ABI checks
+fold away where they are `false` and a hit reads only the fields the wrapper
+uses. The miss stays out of line in `_refresh_call_target!`.
 """
-function cached_call_target(cache::CallTargetCache, mod::Module, func_name::String;
+@inline function cached_call_target(cache::CallTargetCache, mod::Module, func_name::String;
                             slice_args::Bool = false, optional_owner_args::Bool = false)
     hit = cached_target_hit(cache)
     if hit !== nothing
