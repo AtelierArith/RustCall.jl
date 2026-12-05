@@ -130,7 +130,12 @@ pieces = [
 # times the throughput. Reported as calls/second against the 1-task figure of
 # the same path: a path that scales reads ~N, one that serializes reads ~1.
 
-const CALLS_PER_TASK = 20_000
+# Two million calls keep one task busy for ~5-25 ms. At 20_000 a task ran for
+# 0.05-0.2 ms, so a single scheduling hiccup or a late-starting task was a large
+# share of the timed region and showed up as a scaling ratio: one run reported
+# 1.86x at 4 tasks for the `@rust_crate` wrapper, which ten repeated rounds put
+# at 3.6-4.0x.
+const CALLS_PER_TASK = 2_000_000
 
 # `F` as a type parameter, and the loop in a function of its own: the loop body
 # must be specialised on the call, or the harness measures its own dynamic
