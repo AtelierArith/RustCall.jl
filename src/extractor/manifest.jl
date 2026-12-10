@@ -272,15 +272,19 @@ const _FINGERPRINT_CRATES = ("rustcall_julia_core", "rustcall_julia_macros", "ru
 function _toolchain_fingerprint_inputs()
     deps = joinpath(dirname(dirname(@__DIR__)), "deps")
     compiler, identified = _toolchain_compiler_identity()
+    # A probe that failed answers `""` and is not memoized (#649); a
+    # fingerprint hashing that answer describes no configuration the compiler
+    # has, so it counts as unidentified and is not memoized either.
+    cfg = _rustc_cfg_text()
     parts = String[
         "schema=$(MANIFEST_SCHEMA_VERSION)",
         "extractor=$(extractor_source_digest())",
         "sources=$(_rust_sources_digest((joinpath(deps, c) for c in _FINGERPRINT_CRATES)...))",
         "compiler=$(compiler)",
         "target=$(Sys.MACHINE)",
-        "cfg=$(bytes2hex(sha256(_rustc_cfg_text())))",
+        "cfg=$(bytes2hex(sha256(cfg)))",
     ]
-    return parts, identified
+    return parts, identified && !isempty(cfg)
 end
 
 """
@@ -370,8 +374,9 @@ end
 """
     _reset_extractor_state!()
 
-Forget the cached extractor path/digest and fingerprint (used by tests after
-rebuilding or swapping the extractor).
+Forget the cached extractor path/digest, the fingerprint and the memoized
+`rustc` / Cargo cfg probes (used by tests after rebuilding or swapping the
+extractor or the toolchain).
 """
 function _reset_extractor_state!()
     lock(_EXTRACTOR_LOCK) do
@@ -379,6 +384,10 @@ function _reset_extractor_state!()
         _EXTRACTOR_DIGEST[] = ""
         _EXTRACTOR_SOURCE_DIGEST[] = ""
         _TOOLCHAIN_FINGERPRINT[] = ""
+        # The cfg probes answer for the toolchain the fingerprint names; a
+        # fingerprint recomputed after a swap must not hash a stale answer.
+        empty!(_RUSTC_CFG_TEXT)
+        empty!(_CARGO_CFG_TEXT)
     end
     lock(_EXPANSION_LOCK) do
         empty!(_EXPANSION_CACHE)
@@ -676,7 +685,8 @@ performs: a dependency-free probe crate with the same `[profile.release]`
 is built once per session (and per Cargo/RUSTFLAGS environment) with
 `cargo rustc --release --lib -- --print cfg`, so `debug_assertions`,
 `panic`, `overflow_checks` and `target_*` match the real Cargo build. Empty
-when cargo is unavailable or the probe fails.
+when cargo is unavailable or the probe fails; that answer is not cached, so the
+next call probes again (#649).
 """
 function _cargo_cfg_text(env::AbstractDict = ENV)
     # The pinned panic strategy is part of the key: it is part of the
@@ -686,32 +696,39 @@ function _cargo_cfg_text(env::AbstractDict = ENV)
     key = _cargo_probe_profile() * "\n" * _cargo_cfg_env_key(env) * "\n" *
           string(inline_cargo_policy().panic_strategy)
     lock(_EXTRACTOR_LOCK) do
-        get!(_CARGO_CFG_TEXT, key) do
-            try
-                mktempdir() do dir
-                    mkpath(joinpath(dir, "src"))
-                    write(joinpath(dir, "src", "lib.rs"), "")
-                    write(joinpath(dir, "Cargo.toml"),
-                          "[package]\nname = \"rustcall_cfg_probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n" *
-                          "[lib]\npath = \"src/lib.rs\"\n\n" * _cargo_probe_profile())
-                    # The probe must run under the same environment the
-                    # build does, or it decides `#[cfg(panic = ...)]` against a
-                    # different profile than the artifact is compiled with:
-                    # RustCall pins `unwind` for the builds it drives (#244),
-                    # while an inherited `CARGO_PROFILE_RELEASE_PANIC` would
-                    # otherwise reach only the probe.
-                    probe_env = something(_cargo_panic_env(inline_cargo_policy(), env, true),
-                                          env)
-                    cmd = setenv(`$(cargo()) rustc -q --release --lib -- --print cfg`,
-                                 Dict{String, String}(probe_env); dir = dir)
-                    out = read(cmd, String)
-                    # Keep only cfg lines (`name` or `name="value"`).
-                    join(filter(l -> occursin(r"^[A-Za-z_][A-Za-z0-9_]*(=\".*\")?$", l), split(out, '\n')), "\n") * "\n"
-                end
-            catch
-                ""
+        cached = get(_CARGO_CFG_TEXT, key, nothing)
+        cached === nothing || return cached
+        # Probed outside STATE (the view's lock is taken only to read and to
+        # publish), and published only when it answered: a failed probe is
+        # `""` for this call, never for the session (#649).
+        text = try
+            mktempdir() do dir
+                mkpath(joinpath(dir, "src"))
+                write(joinpath(dir, "src", "lib.rs"), "")
+                write(joinpath(dir, "Cargo.toml"),
+                      "[package]\nname = \"rustcall_cfg_probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n" *
+                      "[lib]\npath = \"src/lib.rs\"\n\n" * _cargo_probe_profile())
+                # The probe must run under the same environment the
+                # build does, or it decides `#[cfg(panic = ...)]` against a
+                # different profile than the artifact is compiled with:
+                # RustCall pins `unwind` for the builds it drives (#244),
+                # while an inherited `CARGO_PROFILE_RELEASE_PANIC` would
+                # otherwise reach only the probe.
+                probe_env = something(_cargo_panic_env(inline_cargo_policy(), env, true),
+                                      env)
+                cmd = setenv(`$(cargo()) rustc -q --release --lib -- --print cfg`,
+                             Dict{String, String}(probe_env); dir = dir)
+                out = read(cmd, String)
+                # Keep only cfg lines (`name` or `name="value"`).
+                join(filter(l -> occursin(r"^[A-Za-z_][A-Za-z0-9_]*(=\".*\")?$", l), split(out, '\n')), "\n") * "\n"
             end
+        catch e
+            e isa InterruptException && rethrow()
+            @debug "The Cargo cfg probe failed" exception = e
+            nothing
         end
+        text === nothing && return ""
+        return get!(_CARGO_CFG_TEXT, key, text)
     end
 end
 
@@ -719,18 +736,25 @@ end
     _rustc_cfg_text(flags = _cfg_rustc_flags()) -> String
 
 Output of `rustc --print cfg` under `flags` (cached per session and flag set).
-Empty when rustc is unavailable; the extractor then treats every item as
+Empty when rustc is unavailable or the probe fails — an answer that is not
+cached, so the next call probes again; the extractor then treats every item as
 active, which is the pre-#264 behaviour.
 """
 function _rustc_cfg_text(flags::Vector{String} = _cfg_rustc_flags())
     lock(_EXTRACTOR_LOCK) do
-        get!(_RUSTC_CFG_TEXT, flags) do
-            try
-                read(rustc_command(["--print", "cfg", flags...]), String)
-            catch
-                ""
-            end
+        cached = get(_RUSTC_CFG_TEXT, flags, nothing)
+        cached === nothing || return cached
+        # As `_cargo_cfg_text`: probed outside STATE, memoized only when it
+        # answered (#649).
+        text = try
+            read(rustc_command(["--print", "cfg", flags...]), String)
+        catch e
+            e isa InterruptException && rethrow()
+            @debug "The rustc cfg probe failed" flags exception = e
+            nothing
         end
+        text === nothing && return ""
+        return get!(_RUSTC_CFG_TEXT, copy(flags), text)
     end
 end
 
