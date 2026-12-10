@@ -669,9 +669,7 @@ end
 _wrapper_probe_env(path::AbstractString, release::Bool, interpreter::AbstractString) =
     _wrapper_probe_env(snapshot_env(BuildEnvSnapshot()), path, release, interpreter)
 
-# The digest of the file `PYO3_CONFIG_FILE` names; "" when it is unset.
-_pyo3_config_file_digest() = _pyo3_config_file_digest(BuildEnvSnapshot())
-
+# The digest of the file `PYO3_CONFIG_FILE` names in `snapshot`; "" when it is unset.
 function _pyo3_config_file_digest(snapshot::BuildEnvSnapshot)
     config = get(snapshot, "PYO3_CONFIG_FILE", "")
     return isempty(config) ? "" : _file_content_digest(config)

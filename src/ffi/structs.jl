@@ -1377,28 +1377,6 @@ without `unload_library` (which retires its objects properly).
 finalizer_failure_count() = FINALIZER_FREE_FAILURES[]
 
 """
-    struct_free_pointer(lib_name, struct_name) -> Ptr{Cvoid}
-
-The destructor of `struct_name` in `lib_name`, resolved **now** so the
-finalizer never has to.
-
-Resolved on **that library's own handle**, never through the cross-library
-fallback search `get_function_pointer` performs. An allocation made by one
-library must be released by the same library — each `cdylib` links its own
-allocator shim — so borrowing another library's `<Struct>_free` because this
-one happens not to export it would be undefined behaviour dressed up as a
-convenience (the allocator contract in `docs/src/panics.md`).
-
-`C_NULL` when the library does not export one — a struct whose destructor was
-`#[cfg]`-ed out, or a hand-registered `RustStructInfo` with no library behind
-it. A null destructor means the finalizer does nothing, which leaks rather than
-crashes: the right trade for a lookup that has already failed.
-"""
-function struct_free_pointer(lib_name::AbstractString, struct_name::AbstractString)
-    return artifact_generation_snapshot(lib_name, struct_name).free_ptr
-end
-
-"""
     artifact_generation_snapshot(lib_name, struct_name) -> ArtifactGeneration
 
 The destructor of `struct_name` **and** the liveness flag of the image that

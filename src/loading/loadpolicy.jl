@@ -802,23 +802,6 @@ function artifact_alive_ref(lib_name::AbstractString)
     end
 end
 
-# Retire the flag of whatever is registered under `name`.  Caller holds
-# REGISTRY_LOCK.
-function _retire_alive!(name::String)
-    old = get(ARTIFACT_ALIVE, name, nothing)
-    old === nothing || (old[] = false)
-    return nothing
-end
-
-# A fresh live flag for a new generation, leaving any previous one alone: the
-# image it belongs to may still be mapped and its objects must still free
-# through it (`RETIRED_HANDLES`).  Caller holds REGISTRY_LOCK.
-function _new_alive!(name::String)
-    ref = Ref(true)
-    ARTIFACT_ALIVE[name] = ref
-    return ref
-end
-
 """
     ARTIFACT_GENERATIONS
 
@@ -2749,7 +2732,7 @@ function alias_artifact!(policy::LoadPolicy, from::AbstractString, to::AbstractS
         displaced = existing === nothing ? C_NULL : existing[1]
         displaced_alive = get(ARTIFACT_ALIVE, target, nothing)
         # No flag is flipped here, and that is the whole of it (#291 item 4 and
-        # its review). This used to `_retire_alive!(target)` unconditionally,
+        # its review). This used to flip `target`'s flag unconditionally,
         # which was wrong three ways:
         #
         #   * when `target` already named *this* image, the flag being flipped
