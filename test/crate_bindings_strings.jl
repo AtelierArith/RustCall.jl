@@ -31,12 +31,12 @@
     # buffer come from one snapshot of the module's handle: resolving the
     # release function after the call let a hot reload land in between, and the
     # buffer was then freed through the replacement's allocator (#277).
-    @test occursin("rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr = _call_target(var\"#TC#fn#rustcall_shout\", \"rustcall_shout\", \"shout_free_rust_string\")", code)
+    @test occursin("(rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr) = _call_target(var\"#TC#fn#rustcall_shout\", \"rustcall_shout\", \"shout_free_rust_string\"; borrows = ())", code)
     @test occursin("rustcall′RustCall._call_rust_owned_string_ptr(rustcall′func_ptr, rustcall′free_ptr", code)
     @test occursin("rustcall′str′input = rustcall′RustCall.ffi_string_argument(input, \"input\", \"shout\")", code)
-    @test occursin("rustcall′Base.GC.@preserve(rustcall′str′input", code)
+    @test occursin("rustcall′Base.GC.@preserve rustcall′str′input begin", code)
     @test occursin("rustcall′RustCall._call_rust_borrowed_string_ptr(rustcall′func_ptr", code)
-    @test occursin("_call_target(var\"#TC#fn#rustcall_crate_greeting\", \"rustcall_crate_greeting\")", code)
+    @test occursin("_call_target(var\"#TC#fn#rustcall_crate_greeting\", \"rustcall_crate_greeting\"; borrows = ())", code)
     @test occursin("rustcall′Base.GC.@preserve(rustcall′str′s, rustcall′RustCall.call_rust_function(rustcall′func_ptr, CResult_parse_int, rustcall′Base.pointer(rustcall′str′s), rustcall′Base.sizeof(rustcall′str′s) % rustcall′Base.Csize_t))", code)
     # Nothing to preserve: `GC.@preserve` is omitted entirely rather than
     # emitted with an empty object list, because the call is now nested inside
@@ -47,7 +47,7 @@
     # BEFORE the call: the channel is a thread-local in the image, so nothing
     # may yield between the two (#244).
     @test occursin("_guard_panic(", code)
-    @test occursin("rustcall′func_ptr, rustcall′panic_channel = _call_target(var\"#TC#fn#rustcall_add\", \"rustcall_add\")", code)
+    @test occursin("(rustcall′func_ptr, rustcall′panic_channel) = _call_target(var\"#TC#fn#rustcall_add\", \"rustcall_add\"; borrows = ())", code)
     @test occursin("rustcall′RustCall.guard_rust_panic_ptr", code)
     # The resolution precedes the call in the emitted text.
     add_at = findfirst("function add(a, b)", code)
@@ -70,7 +70,7 @@ end
     # `c_option` / `lib_name` keeps its name and meets no local.
     @test occursin("function shadow_str_len(func_ptr, lib_name)", code)
     @test occursin("rustcall′str′func_ptr = rustcall′RustCall.ffi_string_argument(func_ptr, \"func_ptr\", \"shadow_str_len\")", code)
-    @test occursin("rustcall′func_ptr, rustcall′panic_channel = _call_target(var\"#TC#fn#rustcall_shadow_str_len\", \"rustcall_shadow_str_len\")", code)
+    @test occursin("(rustcall′func_ptr, rustcall′panic_channel) = _call_target(var\"#TC#fn#rustcall_shadow_str_len\", \"rustcall_shadow_str_len\"; borrows = ())", code)
     @test occursin("function shadow_parse_int(func_ptr, c_result)", code)
     @test occursin("rustcall′c_result = rustcall′Base.GC.@preserve(rustcall′str′func_ptr, rustcall′RustCall.call_rust_function(rustcall′func_ptr, CResult_shadow_parse_int,", code)
     @test occursin("function shadow_first_char(func_ptr, c_option)", code)

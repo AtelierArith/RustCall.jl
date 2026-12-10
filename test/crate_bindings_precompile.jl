@@ -253,7 +253,7 @@
         @test occursin("export add", code)
         # Pointer and panic channel come from one snapshot of the module's
         # handle, so a call cannot straddle a hot reload (#277).
-        @test occursin("_call_target(var\"#TC#fn#add\", \"add\")", code)
+        @test occursin("_call_target(var\"#TC#fn#add\", \"add\"; borrows = ())", code)
     end
 
     @testset "_emit_struct_code" begin

@@ -389,214 +389,32 @@ function _crate_borrows_source(func; receiver = nothing)
 end
 
 function _emit_function_code(func::RustFunctionSignature; strict::Symbol = _ffi_strict())
-    # The item every position below is filed under (#454), named before the
-    # argument plan, which records first.
-    _boundary_item!(_boundary_label(func))
-    # An item the Rust codegen refuses gets no wrapper (#491).
-    _rust_refused_item!(func.skip_reason, func.name; crate_item = :function) && return ""
-    func.return_handle === nothing || return _emitted_source(_owned_return_wrapper(func; inline = false))
-    func_name = julia_function_name(func)
-    # The generated Julia function keeps the Rust name; the symbol it looks up
-    # is the additive wrapper `rustcall_<name>` (#279).
-    sym = func.symbol
-    arg_names = func.arg_names
-    # Resolved before the call in every branch below: the panic channel is a
-    # thread-local in the image, so nothing may yield between the wrapper call
-    # and the read of the channel (#244).
-    channel_var = _generated_local("panic_channel", arg_names)
-    # Bound in every branch below, not just the plain one: the string branches
-    # call through the same snapshot.
-    ptr_var = _generated_local("func_ptr", arg_names)
-    free_var = _generated_local("free_ptr", arg_names)
-    # This call site's snapshot cache (#253), declared beside the wrapper.
-    cache_var = _target_cache_ref(:fn, sym)
-    borrows = _crate_borrows_source(func)
-
-    # Build argument conversions (string arguments become (ptr, len) pairs)
-    arg_syms = join(arg_names, ", ")
-    bindings_str, preserve_str, converted_args_str, frame_str = _emit_string_arg_plan(func)
-    prologue = isempty(bindings_str) ? "" : bindings_str * "\n"
-
-    # Result/Option return types are reported by the manifest
-    if func.return_kind == :result
-        return _emit_result_function_code(func, arg_syms, converted_args_str; prologue, preserve_str, strict, frame_str)
-    elseif func.return_kind == :py_result
-        return _emit_py_result_function_code(func, arg_syms, converted_args_str; prologue,
-                                             preserve_str, strict, frame_str)
-    elseif func.return_kind == :option
-        return _emit_option_function_code(func, arg_syms, converted_args_str; prologue, preserve_str, strict, frame_str)
-    elseif ffi_owned_string_return(_ffi_function_return(func))
-        return """
-$(_target_cache_source(:fn, sym))
-function $func_name($arg_syms)
-$( _emit_target_prologue(prologue, frame_str, "$ptr_var, $channel_var, $free_var = _call_target($cache_var, \"$sym\", \"$(_ffi_function_return(func).free_symbol)\"$borrows)") )
-    _guard_panic($(_emit_in_callback_frame(frame_str, _emit_preserved(preserve_str, "rustcall′RustCall._call_rust_owned_string_ptr($ptr_var, $free_var, $converted_args_str)"))), $channel_var, "$func_name")
-end
-export $func_name"""
-    elseif ffi_borrowed_string_return(_ffi_function_return(func))
-        return """
-$(_target_cache_source(:fn, sym))
-function $func_name($arg_syms)
-$( _emit_target_prologue(prologue, frame_str, "$ptr_var, $channel_var = _call_target($cache_var, \"$sym\"$borrows)") )
-    _guard_panic($(_emit_in_callback_frame(frame_str, _emit_preserved(preserve_str, "rustcall′RustCall._call_rust_borrowed_string_ptr($ptr_var, $converted_args_str)"))), $channel_var, "$func_name")
-end
-export $func_name"""
-    else
-        # Standard function
-        ret_type_str = _emitted_type_source(ffi_return_symbol_or_throw(func.return_type, func.return_abi,
-                                                                       _ffi_context(func); strict = strict))
-        return """
-$(_target_cache_source(:fn, sym))
-function $func_name($arg_syms)
-$( _emit_target_prologue(prologue, frame_str, "$ptr_var, $channel_var = _call_target($cache_var, \"$sym\"$borrows)") )
-    _guard_panic($(_emit_in_callback_frame(frame_str, _emit_preserved(preserve_str, "rustcall′RustCall.call_rust_function($ptr_var, $ret_type_str, $converted_args_str)"))), $channel_var, "$func_name")
-end
-export $func_name"""
-    end
-end
-
-function _emit_result_function_code(func::RustFunctionSignature, arg_syms::String, converted_args_str::String;
-                                    prologue::String = "", preserve_str::String = "",
-                                    strict::Symbol = _ffi_strict(), frame_str::String = "")
-    func_name = julia_function_name(func)
-    ctx = _ffi_context(func)
-    # The payload fields carry the C slot; see `_generate_result_function_wrapper`.
-    ok_surface, ok_slot = ffi_payload_symbols(func.ok_type, func.ok_abi, ctx;
-                                              position = "Ok payload", strict = strict)
-    err_surface, err_slot = ffi_payload_symbols(func.err_type, func.err_abi, ctx;
-                                                position = "Err payload", strict = strict)
-    ok_type_str = _emitted_type_source(ok_surface)
-    err_type_str = _emitted_type_source(err_surface)
-    ok_slot_str = _emitted_type_source(ok_slot)
-    err_slot_str = _emitted_type_source(err_slot)
-    sym = func.symbol
-    c_result_struct_name = "CResult_$(func.ffi_name)"
-    ptr_var = _generated_local("func_ptr", func.arg_names)
-    c_var = _generated_local("c_result", func.arg_names)
-    channel_var = _generated_local("panic_channel", func.arg_names)
-    free_var = _generated_local("free_ptr", func.arg_names)
-    free_str = _payload_free_symbol(func.ffi_name, (func.ok_abi, func.err_abi))
-    cache_var = _target_cache_ref(:fn, sym)
-    borrows = _crate_borrows_source(func)
-    target = isempty(free_str) ?
-        "$ptr_var, $channel_var = _call_target($cache_var, \"$sym\"$borrows)" :
-        "$ptr_var, $channel_var, $free_var = _call_target($cache_var, \"$sym\", \"$free_str\"$borrows)"
-    free_expr = isempty(free_str) ? "rustcall′Base.C_NULL" : string(free_var)
-
-    return """
-$(_target_cache_source(:fn, sym))
-struct $c_result_struct_name <: rustcall′RustCall.FFIByValue
-    is_ok::rustcall′Base.UInt8
-    ok_value::$ok_slot_str
-    err_value::$err_slot_str
-end
-
-function $func_name($arg_syms)
-$( _emit_target_prologue(prologue, frame_str, target) )
-    $c_var = $(_emit_in_callback_frame(frame_str, _emit_preserved(preserve_str, "rustcall′RustCall.call_rust_function($ptr_var, $c_result_struct_name, $converted_args_str)")))
-    _guard_panic($c_var, $channel_var, "$func_name", $free_expr)
-    if $c_var.is_ok == 1
-        rustcall′RustCall.RustResult{$ok_type_str, $err_type_str}(true, rustcall′RustCall._result_payload($ok_type_str, $c_var.ok_value, $free_expr))
-    else
-        rustcall′RustCall.RustResult{$ok_type_str, $err_type_str}(false, rustcall′RustCall._result_payload($err_type_str, $c_var.err_value, $free_expr))
-    end
-end
-export $func_name"""
+    # The expression emitter's own wrapper, printed (#647): one implementation
+    # of every return kind for `@rust_crate` and written files. It reads
+    # `_ffi_strict()`, so it runs at this emission's strictness.
+    return _emitted_source_statements(_with_emission_strict(
+        () -> _generate_crate_function_wrapper(func), strict))
 end
 
 """
-    _emit_py_result_function_code(func, arg_syms, converted_args_str; ...) -> String
+    _emitted_source_statements(ex) -> String
 
-Source-text counterpart of `_generate_py_result_function_wrapper` (#275
-Phase 2).
+`ex`, an expression emitter's output, as top-level source lines: a `quote`
+block (or a block of them) is flattened to its statements, so a `const` cache
+and the `function` beside it are written as they would be by hand, each
+through `_emitted_source`. An empty block is the empty string.
 """
-function _emit_py_result_function_code(func::RustFunctionSignature, arg_syms::String,
-                                       converted_args_str::String;
-                                       prologue::String = "", preserve_str::String = "",
-                                       strict::Symbol = _ffi_strict(), frame_str::String = "")
-    func_name = julia_function_name(func)
-    ok_type_str, ok_slot_str, is_unit =
-        _py_result_types(func.ok_type, func.ok_abi, _ffi_context(func); strict = strict)
-    ok_type_str, ok_slot_str = _emitted_type_source(ok_type_str), _emitted_type_source(ok_slot_str)
-    sym = func.symbol
-    c_result_struct_name = "CResult_$(func.ffi_name)"
-    ptr_var = _generated_local("func_ptr", func.arg_names)
-    c_var = _generated_local("c_result", func.arg_names)
-    channel_var = _generated_local("panic_channel", func.arg_names)
-    free_var = _generated_local("free_ptr", func.arg_names)
-    free_str = _payload_free_symbol(func.ffi_name, (func.ok_abi,))
-    cache_var = _target_cache_ref(:fn, sym)
-    borrows = _crate_borrows_source(func)
-    target = isempty(free_str) ?
-        "$ptr_var, $channel_var = _call_target($cache_var, \"$sym\"$borrows)" :
-        "$ptr_var, $channel_var, $free_var = _call_target($cache_var, \"$sym\", \"$free_str\"$borrows)"
-    free_expr = isempty(free_str) ? "rustcall′Base.C_NULL" : string(free_var)
-    ok_value = is_unit ? "rustcall′Base.nothing" :
-        "rustcall′RustCall._result_payload($ok_type_str, $c_var.ok_value, $free_expr)"
-
-    return """
-$(_target_cache_source(:fn, sym))
-# RustCall's own mirror of a `#[repr(C)]` aggregate it generated (#245).
-struct $c_result_struct_name <: rustcall′RustCall.FFIByValue
-    is_ok::rustcall′Base.UInt8
-    ok_value::$ok_slot_str
-    err_value::rustcall′Base.Int32
-end
-
-function $func_name($arg_syms)
-$( _emit_target_prologue(prologue, frame_str, target) )
-    $c_var = $(_emit_in_callback_frame(frame_str, _emit_preserved(preserve_str, "rustcall′RustCall.call_rust_function($ptr_var, $c_result_struct_name, $converted_args_str)")))
-    _guard_panic($c_var, $channel_var, "$func_name", $free_expr)
-    if $c_var.is_ok == 1
-        rustcall′RustCall.RustResult{$ok_type_str, rustcall′Base.String}(true, $ok_value)
+function _emitted_source_statements(ex)
+    lines = String[]
+    flatten(x) = if x isa LineNumberNode
+        nothing
+    elseif x isa Expr && x.head === :block
+        foreach(flatten, x.args)
     else
-        rustcall′RustCall.RustResult{$ok_type_str, rustcall′Base.String}(false, rustcall′RustCall.PYO3_OPAQUE_ERROR)
+        push!(lines, _emitted_source(x))
     end
-end
-export $func_name"""
-end
-
-function _emit_option_function_code(func::RustFunctionSignature, arg_syms::String, converted_args_str::String;
-                                    prologue::String = "", preserve_str::String = "",
-                                    strict::Symbol = _ffi_strict(), frame_str::String = "")
-    func_name = julia_function_name(func)
-    inner_surface, inner_slot =
-        ffi_payload_symbols(func.inner_type, func.inner_abi, _ffi_context(func);
-                            position = "Some payload", strict = strict)
-    inner_type_str = _emitted_type_source(inner_surface)
-    inner_slot_str = _emitted_type_source(inner_slot)
-    sym = func.symbol
-    c_option_struct_name = "COption_$(func.ffi_name)"
-    ptr_var = _generated_local("func_ptr", func.arg_names)
-    c_var = _generated_local("c_option", func.arg_names)
-    channel_var = _generated_local("panic_channel", func.arg_names)
-    free_var = _generated_local("free_ptr", func.arg_names)
-    free_str = _payload_free_symbol(func.ffi_name, (func.inner_abi,))
-    cache_var = _target_cache_ref(:fn, sym)
-    borrows = _crate_borrows_source(func)
-    target = isempty(free_str) ?
-        "$ptr_var, $channel_var = _call_target($cache_var, \"$sym\"$borrows)" :
-        "$ptr_var, $channel_var, $free_var = _call_target($cache_var, \"$sym\", \"$free_str\"$borrows)"
-    free_expr = isempty(free_str) ? "rustcall′Base.C_NULL" : string(free_var)
-
-    return """
-$(_target_cache_source(:fn, sym))
-struct $c_option_struct_name <: rustcall′RustCall.FFIByValue
-    is_some::rustcall′Base.UInt8
-    value::$inner_slot_str
-end
-
-function $func_name($arg_syms)
-$( _emit_target_prologue(prologue, frame_str, target) )
-    $c_var = $(_emit_in_callback_frame(frame_str, _emit_preserved(preserve_str, "rustcall′RustCall.call_rust_function($ptr_var, $c_option_struct_name, $converted_args_str)")))
-    _guard_panic($c_var, $channel_var, "$func_name", $free_expr)
-    if $c_var.is_some == 1
-        rustcall′RustCall.RustOption{$inner_type_str}(true, rustcall′RustCall._result_payload($inner_type_str, $c_var.value, $free_expr))
-    else
-        rustcall′RustCall.RustOption{$inner_type_str}(false, rustcall′Base.nothing)
-    end
-end
-export $func_name"""
+    flatten(ex)
+    return join(lines, "\n")
 end
 
 """
@@ -669,11 +487,8 @@ function _emit_struct_code(info::RustStructInfo; strict::Symbol = _ffi_strict(),
         if field_is_accessible(info, field_name) || field_is_writable(info, field_name)
             # At this emission's strictness: the expression emitter takes no
             # keyword and reads `_ffi_strict()` (PR #527 review).
-            accessors = Base.remove_linenums!(_with_emission_strict(
-                () -> _generate_crate_field_accessor(info, field_name, field_type), strict))
-            for accessor in accessors.args, statement in Base.remove_linenums!(accessor).args
-                push!(lines, _emitted_source(statement))
-            end
+            push!(lines, _emitted_source_statements(_with_emission_strict(
+                () -> _generate_crate_field_accessor(info, field_name, field_type), strict)))
             push!(lines, "")
         end
     end

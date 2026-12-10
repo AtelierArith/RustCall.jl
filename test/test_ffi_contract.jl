@@ -1040,7 +1040,7 @@ const ALL_SPELLINGS = vcat(
             "probe", ["a"], ["i32"], "Result<i32, i32>", false, String[];
             symbol = "rustcall_probe", return_kind = :result,
             ok_type = "i32", err_type = "i32")
-        emitted = RustCall._emit_result_function_code(sig, "a", "Int32(a)")
+        emitted = RustCall._emit_function_code(sig)
         @test occursin("struct CResult_probe <: rustcall′RustCall.FFIByValue", emitted)
         @test !occursin("register_ffi_struct", emitted)
 
