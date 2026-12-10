@@ -42,7 +42,7 @@ end
         # delegator names its own arguments so that an argument called like
         # the method or the struct cannot shadow them (#325 review).
         @test occursin("function parse_scale(::rustcall′Base.Type{Divider}, text)", code)
-        @test occursin("parse_scale(rustcall′arg1) = parse_scale(Divider, rustcall′arg1)", code)
+        @test occursin(r"parse_scale\(rustcall′arg1\) = begin\s+parse_scale\(Divider, rustcall′arg1\)", code)
         # Constructors are untouched: `Labeler(count)`, not `new(...)`.
         @test occursin("function Labeler(count)", code)
         @test !occursin("function new(", code)

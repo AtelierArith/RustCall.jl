@@ -473,6 +473,20 @@ const _CB_REPO = normpath(joinpath(@__DIR__, ".."))
             @test occursin("rustcall′Base.@cfunction", text) && occursin("CallbackTrampoline{rustcall′Base.Int64}", text)
             @test Meta.parseall(text) isa Expr
             RustCall.unload_library(Base.invokelatest(getfield, getfield(bindings, :module_ref), :_LIB_NAME); close = true)
+            # And it calls: a printed `@cfunction` followed by another argument
+            # must not swallow it (#647), for a function and a method alike.
+            sandbox = Module(:CallbackWrittenSandbox)
+            Base.include(sandbox, out)
+            written = Base.invokelatest(getfield, sandbox, only(filter(n -> n !== :CallbackWrittenSandbox &&
+                Base.invokelatest(getfield, sandbox, n) isa Module && n ∉ (:Base, :Core),
+                Base.invokelatest(names, sandbox; all = true))))
+            try
+                @test Base.invokelatest(getfield(written, :crate_apply), x -> x + 1, 4) == 50
+                tally = Base.invokelatest(getfield(written, :Tally), 6)
+                @test Base.invokelatest(getfield(written, :fold), tally, x -> x * 7) == 42
+            finally
+                RustCall.unload_library(Base.invokelatest(getfield, written, :_LIB_NAME); close = true)
+            end
         end
     end
 end
