@@ -270,4 +270,57 @@ using Test
         result = RustCall.split_cargo_deps("a=\"x\\\\\\\"y\", b=\"1.0\"")
         @test length(result) == 2
     end
+
+    @testset "hyphenated crate names are parsed (#643)" begin
+        dep = RustCall.parse_single_cargo_dep("num-traits=\"0.2\"")
+        @test dep !== nothing
+        @test dep.name == "num-traits"
+        @test dep.version == "0.2"
+
+        dep = RustCall.parse_single_cargo_dep(
+            "num-traits = {version=\"0.2\", features=[\"std\", \"i128\"]}")
+        @test dep !== nothing
+        @test dep.name == "num-traits"
+        @test dep.version == "0.2"
+        @test sort(dep.features) == ["i128", "std"]
+
+        deps = RustCall.parse_dependencies_from_code(
+            "// cargo-deps: num-traits=\"0.2\", serde_json=\"1\"\nfn f() {}\n")
+        @test sort([d.name for d in deps]) == ["num-traits", "serde_json"]
+    end
+
+    @testset "every cargo-deps line and cargo block is parsed; parse and strip agree (#643)" begin
+        code = """
+        //! ```cargo
+        //! [dependencies]
+        //! ndarray = "0.15"
+        //! ```
+        //! ```cargo
+        //! [dependencies]
+        //! rand = "0.8"
+        //! ```
+        // cargo-deps: itoa="1.0"
+        // cargo-deps: num-traits="0.2", serde={version="1.0", features=["derive"]}
+
+        #[no_mangle]
+        pub extern "C" fn two_lines() -> i32 { 1 }
+        """
+        line = RustCall.extract_cargo_deps_line(code)
+        @test line isa AbstractString
+        @test occursin("itoa", line) && occursin("num-traits", line)
+        @test length(RustCall.extract_cargo_blocks(code)) == 2
+        @test RustCall.extract_cargo_block(code) == "[dependencies]\nndarray = \"0.15\""
+
+        deps = RustCall.parse_dependencies_from_code(code)
+        @test sort([d.name for d in deps]) == ["itoa", "ndarray", "num-traits", "rand", "serde"]
+
+        # What is parsed is exactly what is stripped: the cleaned source
+        # declares nothing more.
+        clean = RustCall.remove_dependency_comments(code)
+        @test !occursin("cargo-deps", clean)
+        @test !occursin("```cargo", clean)
+        @test isempty(RustCall.parse_dependencies_from_code(String(clean)))
+        @test !RustCall.has_dependencies(String(clean))
+        @test occursin("two_lines", clean)
+    end
 end

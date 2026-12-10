@@ -191,10 +191,12 @@ function ensure_cargo_lockfile!(project::CargoProject;
     # it (`replace`), rather than fail every build of the set until someone
     # deletes the file by hand.
     replace_stale = isfile(stored)
+    # One environment decides both the network flag and what Cargo runs under
+    # (#481, #643): `--offline` follows the build's snapshot, not the live ENV.
+    run_env = Dict{String, String}(env === nothing ? ENV : env)
     args = ["generate-lockfile"]
-    append!(args, _cargo_network_args())
-    cmd = setenv(`$(cargo()) $args`, Dict{String, String}(env === nothing ? ENV : env);
-                 dir = project.path)
+    append!(args, _cargo_network_args(run_env))
+    cmd = setenv(`$(cargo()) $args`, run_env; dir = project.path)
     stderr_io = IOBuffer()
     ok = try
         success(pipeline(cmd; stdout = devnull, stderr = stderr_io))
@@ -203,7 +205,7 @@ function ensure_cargo_lockfile!(project::CargoProject;
                               project.path))
     end
     ok || throw(CargoBuildError(
-        cargo_offline() ?
+        cargo_offline(run_env) ?
             "Cargo could not resolve the dependencies offline (RUSTCALL_OFFLINE is set and " *
             "the local registry cache does not hold them)" :
             "Cargo could not resolve the dependencies",

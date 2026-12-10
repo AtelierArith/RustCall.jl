@@ -78,9 +78,10 @@ Supports two formats:
 function parse_dependencies_from_code(code::String)
     deps = DependencySpec[]
 
-    # Format 1: Document comment format (```cargo block)
-    cargo_block = extract_cargo_block(code)
-    if !isnothing(cargo_block)
+    # Format 1: Document comment format (```cargo block). Every block is
+    # parsed on its own — `remove_dependency_comments` strips them all, and
+    # two blocks joined would be one TOML document with a duplicate table.
+    for cargo_block in extract_cargo_blocks(code)
         block_deps = parse_cargo_toml_block(cargo_block)
         deps = vcat(deps, block_deps)
     end
@@ -114,14 +115,27 @@ Looks for patterns like:
 ```
 
 # Returns
-- The content inside the cargo block (without //! prefixes), or `nothing` if not found
+- The content inside the first cargo block (without //! prefixes), or `nothing`
+  if not found. `extract_cargo_blocks` returns every block.
 """
 function extract_cargo_block(code::String)
-    # Pattern to match //! ```cargo ... //! ``` blocks
-    # First, find all lines starting with //!
+    blocks = extract_cargo_blocks(code)
+    return isempty(blocks) ? nothing : first(blocks)
+end
+
+"""
+    extract_cargo_blocks(code::String) -> Vector{String}
+
+The content of every `//! ```cargo` block of `code`, in source order, each
+without its `//!` prefixes. Every block `remove_dependency_comments` strips is
+returned here, so a dependency declared in a later block is parsed rather than
+dropped (#643). Blocks with no content are skipped.
+"""
+function extract_cargo_blocks(code::String)
     lines = split(code, '\n')
 
     in_cargo_block = false
+    blocks = String[]
     cargo_lines = String[]
 
     for line in lines
@@ -136,18 +150,17 @@ function extract_cargo_block(code::String)
                 continue
             elseif in_cargo_block && content == "```"
                 in_cargo_block = false
-                break
+                isempty(cargo_lines) || push!(blocks, join(cargo_lines, '\n'))
+                cargo_lines = String[]
             elseif in_cargo_block
                 push!(cargo_lines, content)
             end
         end
     end
+    # An unterminated block runs to the end of the source, as it always did.
+    isempty(cargo_lines) || push!(blocks, join(cargo_lines, '\n'))
 
-    if isempty(cargo_lines)
-        return nothing
-    end
-
-    return join(cargo_lines, '\n')
+    return blocks
 end
 
 """
@@ -227,19 +240,24 @@ Looks for patterns like:
 // cargo-deps: ndarray="0.15", serde="1.0"
 ```
 
+Every such line is read: `remove_dependency_comments` strips all of them, so a
+dependency declared on a later line must be parsed too (#643).
+
 # Returns
-- The content after "cargo-deps:", or `nothing` if not found
+- The content after "cargo-deps:" of every line, joined with `", "` in source
+  order, or `nothing` if there is none
 """
 function extract_cargo_deps_line(code::String)
     # Pattern: // cargo-deps: ...
     pattern = r"//\s*cargo-deps:\s*(.+?)(?:\n|$)"
-    m = match(pattern, code)
-
-    if isnothing(m)
-        return nothing
+    contents = String[]
+    for m in eachmatch(pattern, code)
+        content = strip(m.captures[1])
+        isempty(content) || push!(contents, String(content))
     end
 
-    return strip(m.captures[1])
+    isempty(contents) && return nothing
+    return join(contents, ", ")
 end
 
 """
@@ -339,10 +357,13 @@ Parse a single dependency from cargo-deps format.
 Formats:
 - name="version"
 - name={version="1.0", features=["f1", "f2"]}
+
+`name` is a Cargo package name: ASCII letters, digits, `-` and `_`
+(`num-traits`, `serde_json`), #643.
 """
 function parse_single_cargo_dep(part::String)
     # Try simple format: name="version"
-    simple_pattern = r"^(\w+)\s*=\s*\"([^\"]+)\"$"
+    simple_pattern = r"^([A-Za-z0-9_-]+)\s*=\s*\"([^\"]+)\"$"
     m = match(simple_pattern, part)
     if !isnothing(m)
         name = m.captures[1]
@@ -351,7 +372,7 @@ function parse_single_cargo_dep(part::String)
     end
 
     # Try complex format: name={...}
-    complex_pattern = r"^(\w+)\s*=\s*\{(.+)\}$"
+    complex_pattern = r"^([A-Za-z0-9_-]+)\s*=\s*\{(.+)\}$"
     m = match(complex_pattern, part)
     if !isnothing(m)
         name = m.captures[1]

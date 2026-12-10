@@ -884,6 +884,47 @@ end
                 end
             end
         end
+
+        @testset "the lockfile's --offline follows the passed env, not ENV (#643)" begin
+            with_isolated_cargo_cache() do
+                missing = [RustCall.DependencySpec("rustcall-no-such-package-643";
+                                                   version = "=99.99.99")]
+                project = RustCall.create_cargo_project(RustCall.cargo_block_package(missing), missing)
+                resolve(env) = try
+                    RustCall.ensure_cargo_lockfile!(project; env = env)
+                    nothing
+                catch e
+                    e
+                end
+                try
+                    # The build's snapshot asks for offline; the live ENV does not.
+                    offline_env = Dict{String, String}(ENV)
+                    offline_env["RUSTCALL_OFFLINE"] = "1"
+                    started = time()
+                    err = withenv("RUSTCALL_OFFLINE" => nothing) do
+                        resolve(offline_env)
+                    end
+                    @test err isa RustCall.CargoBuildError
+                    @test occursin("RUSTCALL_OFFLINE is set", sprint(showerror, err))
+                    @test time() - started < 60
+
+                    # The live ENV asks for offline; the snapshot does not
+                    # (Cargo is kept off the network by its own variable, so the
+                    # test needs none).
+                    online_env = Dict{String, String}(ENV)
+                    delete!(online_env, "RUSTCALL_OFFLINE")
+                    online_env["CARGO_NET_OFFLINE"] = "true"
+                    err = withenv("RUSTCALL_OFFLINE" => "1") do
+                        resolve(online_env)
+                    end
+                    @test err isa RustCall.CargoBuildError
+                    @test !occursin("RUSTCALL_OFFLINE is set", sprint(showerror, err))
+                    @test !isfile(RustCall.lockfile_path(missing))
+                finally
+                    RustCall.cleanup_cargo_project(project)
+                end
+            end
+        end
     end
 end
 

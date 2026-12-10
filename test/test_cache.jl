@@ -997,3 +997,121 @@ end
         end
     end
 end
+
+# Backdate a file's mtime (Base has no `utime`); libuv does it on every platform.
+function _set_mtime_643(path::AbstractString, t::Float64)
+    req = Libc.malloc(Base._sizeof_uv_fs)
+    try
+        ret = ccall(:uv_fs_utime, Cint,
+                    (Ptr{Cvoid}, Ptr{Cvoid}, Cstring, Cdouble, Cdouble, Ptr{Cvoid}),
+                    C_NULL, req, path, t, t, C_NULL)
+        ccall(:uv_fs_req_cleanup, Cvoid, (Ptr{Cvoid},), req)
+        ret < 0 && error("uv_fs_utime failed on $(path): $(ret)")
+    finally
+        Libc.free(req)
+    end
+    return path
+end
+
+# The aging scenario of #643, as a script so that it can also run in a child
+# process under another time zone. With `max_age_days = 1`, a file 30 hours old
+# is removed and one 18 hours old is kept, whatever the local UTC offset (the
+# old local-vs-UTC comparison got one of them wrong under a ±12h offset).
+const _CLEANUP_643_SCRIPT = raw"""
+using RustCall
+function set_mtime(path, t)
+    req = Libc.malloc(Base._sizeof_uv_fs)
+    try
+        ret = ccall(:uv_fs_utime, Cint,
+                    (Ptr{Cvoid}, Ptr{Cvoid}, Cstring, Cdouble, Cdouble, Ptr{Cvoid}),
+                    C_NULL, req, path, t, t, C_NULL)
+        ccall(:uv_fs_req_cleanup, Cvoid, (Ptr{Cvoid},), req)
+        ret < 0 && error("uv_fs_utime failed")
+    finally
+        Libc.free(req)
+    end
+end
+dir = mktempdir()
+withenv("RUSTCALL_CACHE_DIR" => dir) do
+    RustCall._reset_cache_dir_memo!()
+    ext = RustCall.get_library_extension()
+    cargo = RustCall.get_cargo_cache_dir()
+    old_rustc = joinpath(dir, "a"^64 * ext)
+    young_rustc = joinpath(dir, "b"^64 * ext)
+    old_cargo = joinpath(cargo, "c"^64 * ext)
+    old_cfg = joinpath(cargo, "c"^64 * ".cfg")
+    young_cargo = joinpath(cargo, "d"^64 * ext)
+    lockdir = joinpath(dir, "lockfiles")
+    mkpath(lockdir)
+    old_lock = joinpath(lockdir, "e"^64 * ".lock")
+    for f in (old_rustc, young_rustc, old_cargo, old_cfg, young_cargo, old_lock)
+        write(f, "x")
+    end
+    now_t = time()
+    for f in (old_rustc, old_cargo, old_cfg, old_lock)
+        set_mtime(f, now_t - 30 * 3600.0)
+    end
+    for f in (young_rustc, young_cargo)
+        set_mtime(f, now_t - 18 * 3600.0)
+    end
+    removed = RustCall.cleanup_old_cache(1)
+    print(join([string(removed), string(isfile(old_rustc)), string(isfile(young_rustc)),
+                string(isfile(old_cargo)), string(isfile(old_cfg)),
+                string(isfile(young_cargo)), string(isfile(old_lock))], ","))
+end
+"""
+
+@testset "cleanup_old_cache: UTC ages, a count, Cargo outputs (#643)" begin
+    # removed count, old rustc lib, young rustc lib, old cargo lib, old cfg,
+    # young cargo lib, old lockfile
+    expected = "3,false,true,false,false,true,true"
+
+    mktempdir() do dir
+        withenv("RUSTCALL_CACHE_DIR" => dir) do
+            RustCall._reset_cache_dir_memo!()
+            try
+                ext = RustCall.get_library_extension()
+                cargo = RustCall.get_cargo_cache_dir()
+                lib = joinpath(cargo, "f"^64 * ext)
+                cfg = joinpath(cargo, "f"^64 * ".cfg")
+                other = joinpath(cargo, "notes.txt")
+                lockdir = joinpath(dir, "lockfiles")
+                mkpath(lockdir)
+                lockf = joinpath(lockdir, "f"^64 * ".lock")
+                for f in (lib, cfg, other, lockf)
+                    write(f, "x")
+                    _set_mtime_643(f, time() - 10 * 86400.0)
+                end
+                removed = RustCall.cleanup_old_cache(0)
+                @test removed isa Int
+                @test removed == 2
+                @test !isfile(lib)
+                @test !isfile(cfg)
+                # Only the Cargo libraries and their sidecars are aged in
+                # `cargo/`, and the lockfile store is an input, never aged.
+                @test isfile(other)
+                @test isfile(lockf)
+                # An empty cache removes nothing and still answers a count.
+                @test RustCall.cleanup_old_cache(0) === 0
+            finally
+                RustCall._reset_cache_dir_memo!()
+            end
+        end
+    end
+
+    # The same scenario in this process's own time zone ...
+    project = dirname(@__DIR__)
+    run_scenario(tz) = withenv("TZ" => tz) do
+        read(`$(Base.julia_cmd()) --startup-file=no --project=$(project) -e $(_CLEANUP_643_SCRIPT)`,
+             String)
+    end
+    @test run_scenario(get(ENV, "TZ", nothing)) == expected
+    # ... and under offsets large enough that comparing local time with UTC
+    # misplaces the 18h / 30h files (UTC+12 and UTC-12).
+    if Sys.iswindows()
+        @test_skip "POSIX TZ names are not understood by the Windows C runtime"
+    else
+        @test run_scenario("Etc/GMT-12") == expected
+        @test run_scenario("Etc/GMT+12") == expected
+    end
+end
