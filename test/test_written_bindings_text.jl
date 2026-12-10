@@ -1,7 +1,8 @@
 # What `write_bindings_to_file` writes, as text (#647).
 #
 # The source-text emitter prints the expression emitter's `Expr`s (free
-# functions, field accessors) rather than keeping a second, hand-written copy
+# functions, methods and constructors, field accessors) rather than keeping a
+# second, hand-written copy
 # of them. Printing an `Expr` has its own ways to go wrong, each checked here
 # over every crate fixture the emitters run on: a line node (a path of the
 # writing machine, and a byte difference between two machines), a spliced

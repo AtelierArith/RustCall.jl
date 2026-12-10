@@ -115,8 +115,8 @@ end
     # Each owned-`String` method snapshots its release function together with
     # the wrapper it calls, so the buffer cannot outlive the generation that
     # allocated it (#277).
-    @test occursin("rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr = _call_target(var\"#TC#m#rustcall_Labeler_label\", \"rustcall_Labeler_label\", \"Labeler_label_free_rust_string\"; borrows = (rustcall′self,))", code)
-    @test occursin("rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr = _call_target(var\"#TC#m#rustcall_Labeler_shout\", \"rustcall_Labeler_shout\", \"Labeler_shout_free_rust_string\")", code)
+    @test occursin("(rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr) = _call_target(var\"#TC#m#rustcall_Labeler_label\", \"rustcall_Labeler_label\", \"Labeler_label_free_rust_string\"; borrows = (rustcall′self,))", code)
+    @test occursin("(rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr) = _call_target(var\"#TC#m#rustcall_Labeler_shout\", \"rustcall_Labeler_shout\", \"Labeler_shout_free_rust_string\"; borrows = ())", code)
     @test occursin("rustcall′Base.GC.@preserve(rustcall′str′s, rustcall′RustCall._call_rust_owned_string_ptr(rustcall′func_ptr, rustcall′free_ptr, rustcall′Base.pointer(rustcall′str′s), rustcall′Base.sizeof(rustcall′str′s) % rustcall′Base.Csize_t)", code)
     @test occursin("rustcall′Base.GC.@preserve(rustcall′self, rustcall′str′s, rustcall′RustCall.call_rust_function(rustcall′func_ptr, rustcall′Base.Csize_t, rustcall′Base.getfield(rustcall′self, :ptr), rustcall′Base.pointer(rustcall′str′s), rustcall′Base.sizeof(rustcall′str′s) % rustcall′Base.Csize_t)", code)
     @test occursin("rustcall′Base.GC.@preserve(rustcall′self, rustcall′RustCall.call_rust_function(rustcall′func_ptr, rustcall′Base.Float64, rustcall′Base.getfield(rustcall′self, :ptr))", code)
@@ -133,8 +133,8 @@ end
     # own snapshot (#277, #291).
     @test occursin("Labeler(rustcall′RustCall.call_rust_function(rustcall′func_ptr, rustcall′Base.Ptr{rustcall′Base.Cvoid}, rustcall′Base.UInt32(count)), rustcall′free_ptr, rustcall′alive, rustcall′free_panic_channel)", code)
     @test occursin("Point(rustcall′RustCall.call_rust_function(rustcall′func_ptr, rustcall′Base.Ptr{rustcall′Base.Cvoid}, rustcall′Base.Float64(x), rustcall′Base.Float64(y)), rustcall′free_ptr, rustcall′alive, rustcall′free_panic_channel)", code)
-    @test occursin("rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr, rustcall′alive, rustcall′free_panic_channel = _ctor_target", code)
-    @test occursin("_ctor_target(var\"#TC#m#rustcall_Point_new\", \"rustcall_Point_new\", \"Point_free\")", code)
+    @test occursin("(rustcall′func_ptr, rustcall′panic_channel, rustcall′free_ptr, rustcall′alive, rustcall′free_panic_channel) = _ctor_target", code)
+    @test occursin("_ctor_target(var\"#TC#m#rustcall_Point_new\", \"rustcall_Point_new\", \"Point_free\"; borrows = ())", code)
     @test Meta.parse(code) isa Expr
 
     if RustCall.check_rustc_available()
