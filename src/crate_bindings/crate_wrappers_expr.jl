@@ -260,7 +260,9 @@ function _generate_py_result_function_wrapper(func::RustFunctionSignature, arg_s
         @_emitted(:(($ptr_sym, $channel_sym) = _call_target($cache_sym, $symbol_str; borrows = $borrows))) :
         @_emitted(:(($ptr_sym, $channel_sym, $free_sym) = _call_target($cache_sym, $symbol_str, $free_str; borrows = $borrows)))
     free_expr = isempty(free_str) ? @_emitted(:(C_NULL)) : free_sym
-    ok_value = is_unit ? :nothing :
+    # `Base.nothing`, never the bare symbol: a crate item or an argument named
+    # `nothing` would be what a spliced `:nothing` reads (#528, PR #661 review).
+    ok_value = is_unit ? @_emitted(:(nothing)) :
         @_emitted(:(_result_payload($ok_julia_type, $c_sym.ok_value, $free_expr)))
 
     @_emitted quote
@@ -1070,7 +1072,7 @@ function _generate_py_result_method_wrapper(info::RustStructInfo, method::RustMe
     end
     free_expr = isempty(payload_free) ? @_emitted(:(C_NULL)) : free_sym
     ok_value = if is_unit
-        :nothing
+        @_emitted(:(nothing))  # never a bare `:nothing` (#528, PR #661 review)
     elseif boxed
         @_emitted(:($struct_name($c_sym.ok_value, $free_sym, $release_alive, $free_channel_sym)))
     else
