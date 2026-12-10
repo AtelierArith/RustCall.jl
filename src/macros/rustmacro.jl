@@ -36,6 +36,14 @@ const RUST_COMPARISON_OPS = (
     Symbol(">"),
     Symbol(">="),
     Symbol("\u2248"),
+    # The Unicode spellings of the operators above (#644): `Meta.parse` keeps
+    # them as their own call heads, so without them `@rust f(x) ≠ g(y)` was
+    # expanded as a call to a Rust function named `≠`.
+    Symbol("\u2260"),  # ≠
+    Symbol("\u2264"),  # ≤
+    Symbol("\u2265"),  # ≥
+    Symbol("\u2261"),  # ≡
+    Symbol("\u2262"),  # ≢
 )
 
 """
@@ -78,6 +86,16 @@ function rust_impl(mod, expr)
             rust_rhs = _rust_comparison_operand(mod, rhs)
             return Expr(:call, op, rust_lhs, rust_rhs)
         end
+    end
+    # A chained comparison, `@rust a < f(x) <= b` (#644): operands at the odd
+    # positions, operators between them.
+    if isexpr(expr, :comparison) && isodd(length(expr.args)) && length(expr.args) >= 3
+        ops = expr.args[2:2:end]
+        all(op -> op isa Symbol && op in RUST_COMPARISON_OPS, ops) ||
+            error("Invalid @rust syntax: $expr")
+        return Expr(:comparison,
+                    (isodd(i) ? _rust_comparison_operand(mod, a) : a
+                     for (i, a) in enumerate(expr.args))...)
     end
 
     # Handle return type annotation:
