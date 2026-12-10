@@ -1,5 +1,7 @@
 using RustCall, Test
 
+include(joinpath(@__DIR__, "bindings_surface.jl"))
+
 # #564: a receiver method returning `Result<Self, E>` hands Julia an owned
 # handle of the image that ran it. #565: a `&Value` / `&Self` / `&mut Value`
 # argument is passed as the pointer its Julia handle owns, never by value.
@@ -184,9 +186,12 @@ end
         output = joinpath(dir, "Written.jl")
         RustCall.write_bindings_to_file(dir, output; output_module_name = "WrittenHandles564")
         text = read(output, String)
-        # A written file stays loadable by every 0.9 runtime: no helper added
-        # after 0.9.0 is referenced (#560).
-        @test !occursin("guard_boxed_result_panic_ptr", text)
+        # A written file stays loadable by every runtime of its format line:
+        # it references only what the oldest release of that line defines
+        # (#560, #531). Checked against the recorded surface rather than a
+        # hand-kept list of forbidden helpers (#647).
+        modex = only(filter(x -> x isa Expr && x.head === :module, Meta.parseall(text).args))
+        @test isempty(_bindings_surface_findings(modex))
         sandbox = Module(:HandlesSandbox564)
         Base.include(sandbox, output)
         written = Base.invokelatest(getfield, sandbox, :WrittenHandles564)

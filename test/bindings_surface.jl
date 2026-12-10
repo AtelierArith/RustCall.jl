@@ -29,13 +29,13 @@ function _bindings_surface(format::AbstractString = RustCall.BINDINGS_FORMAT_VER
     surface = Dict{Symbol, Vector{Tuple{Int, Bool, Union{Nothing, Set{Symbol}}}}}()
     for line in eachline(path)
         (isempty(line) || startswith(line, '#')) && continue
-        fields = split(line, '\t')
+        fields = Base.split(line, '\t')
         entries = Tuple{Int, Bool, Union{Nothing, Set{Symbol}}}[]
         for entry in fields[2:end]
-            arity, kws = split(entry, '|')
+            arity, kws = Base.split(entry, '|')
             vararg = endswith(arity, '+')
             n = parse(Int, rstrip(arity, '+'))
-            accepted = kws == "*" ? nothing : Set(Symbol.(filter(!isempty, split(kws, ','))))
+            accepted = kws == "*" ? nothing : Set(Symbol.(filter(!isempty, Base.split(kws, ','))))
             push!(entries, (n, vararg, accepted))
         end
         surface[Symbol(fields[1])] = entries

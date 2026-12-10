@@ -149,9 +149,12 @@ end
         bindings = @rust_crate dir
         output = joinpath(dir, "Written.jl")
         RustCall.write_bindings_to_file(dir, output; output_module_name="WrittenFallible559")
-        # The persisted format remains loadable by RustCall 0.9: no newly
-        # introduced runtime helper may be referenced from the generated file.
-        @test !occursin("RustCall.guard_boxed_result_panic_ptr", read(output, String))
+        # A written file guards a boxed `Result` constructor with the same
+        # runtime helper as `@rust_crate` (#647), not an inline copy of it; the
+        # helper is in the 0.10 surface every loader of this format has.
+        written_src = read(output, String)
+        @test occursin("RustCall.guard_boxed_result_panic_ptr(", written_src)
+        @test !occursin("FINALIZER_FREE_FAILURES", written_src)
         sandbox = Module(:FallibleSandbox559)
         Base.include(sandbox, output)
         written = Base.invokelatest(getfield, sandbox, :WrittenFallible559)
