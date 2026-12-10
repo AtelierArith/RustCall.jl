@@ -308,25 +308,30 @@ macro rust_crate(path, options...)
     pyo3_host = false
 
     for opt in options
-        if isa(opt, Expr) && opt.head == :(=)
-            key = opt.args[1]
-            value = opt.args[2]
-
-            if key == :name
-                module_name = value
-            elseif key == :submodule
-                submodule_name = value
-            elseif key == :release
-                release = value
-            elseif key == :cache
-                cache = value
-            elseif key == :features
-                features = value
-            elseif key == :default_features
-                default_features = value
-            elseif key == :pyo3_host
-                pyo3_host = value
-            end
+        # Every option is `key = value` with a known key (#644): a misspelt
+        # one (`relase = false`) used to be dropped and the default built.
+        (opt isa Expr && opt.head == :(=) && opt.args[1] isa Symbol) ||
+            throw(ArgumentError("@rust_crate: expected an option `key = value`, got `$(opt)`"))
+        key = opt.args[1]
+        value = opt.args[2]
+        if key == :name
+            module_name = value
+        elseif key == :submodule
+            submodule_name = value
+        elseif key == :release
+            release = value
+        elseif key == :cache
+            cache = value
+        elseif key == :features
+            features = value
+        elseif key == :default_features
+            default_features = value
+        elseif key == :pyo3_host
+            pyo3_host = value
+        else
+            throw(ArgumentError("@rust_crate: unknown option `$(key)`; the options are " *
+                                "name, submodule, release, cache, features, " *
+                                "default_features and pyo3_host"))
         end
     end
 
@@ -336,10 +341,13 @@ macro rust_crate(path, options...)
     quote
         load_crate_bindings(
             $(esc(path));
-            output_module_name = $module_name,
-            submodule_name = $submodule_name,
-            build_release = $release,
-            cache_enabled = $cache,
+            # Every option value is the caller's expression, evaluated in the
+            # caller's module (#644): `release = IS_RELEASE` names the caller's
+            # constant, not one of RustCall's.
+            output_module_name = $(esc(module_name)),
+            submodule_name = $(esc(submodule_name)),
+            build_release = $(esc(release)),
+            cache_enabled = $(esc(cache)),
             features = String[$(esc(features))...],
             default_features = $(esc(default_features)),
             pyo3_host = $(esc(pyo3_host)),
