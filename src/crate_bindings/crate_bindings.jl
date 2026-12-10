@@ -34,3 +34,7 @@ include("crate_write.jl")
 
 # Source-text module and wrapper emission for persisted bindings.
 include("crate_module_source.jl")
+
+# Rust source for concrete `#[julia]` wrappers of a dependency's generic types
+# and functions (`generate_crate_instances`, `generate_crate_functions`).
+include("instances.jl")

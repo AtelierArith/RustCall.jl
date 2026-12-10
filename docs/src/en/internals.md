@@ -919,7 +919,7 @@ types are unavailable.
 | To change | Look at | And run |
 |-----------|---------|---------|
 | How a Rust wrapper is generated | `deps/rustcall_julia_core/src/codegen.rs` | `cargo test` there; a golden-corpus failure in `tests/corpus/` shows the output changed |
-| What the manifest says about an item | `manifest.rs` / `extract.rs`, then `src/macros/manifest.jl` | `test/test_manifest.jl`, `test/test_schema_version.jl` |
+| What the manifest says about an item | `manifest.rs` / `extract.rs`, then `src/extractor/manifest.jl` | `test/test_manifest.jl`, `test/test_schema_version.jl` |
 | What types may cross, and how | `src/ffi/ffi_contract.jl` | `test/test_docs_generated.jl` (the contract page is generated) |
 | The Julia wrapper for a function / struct | `src/macros/julia_functions.jl`, `src/ffi/structs.jl` | the feature's `test/test_*.jl` |
 | `@rust_crate` output | `src/crate_bindings/crate_wrappers_expr.jl` **and** `crate_module_source.jl` | `test/test_crate_bindings.jl`, `test/test_boundary_collect.jl` |

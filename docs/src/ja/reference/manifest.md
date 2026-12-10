@@ -5,11 +5,11 @@ Julia 側は Rust ソースを解析しません。シグネチャ、構造体�
 
 `#[cfg(...)]` で無効な項目はマニフェストと展開結果から除外します。`--cfg-file` で渡す `rustc --print cfg` に対して条件を評価します。直接ビルドは実際のフラグ（`cfg = :strict`）、生成 Cargo プロジェクトは probe クレートで得た Cargo の有効設定（`cfg = :cargo`）を使います。外部クレートだけは feature と build script を制御できないため、ターゲット条件だけを評価します（`cfg = :lenient`、`--cfg-lenient`）。各項目の条件は `cfg` フィールドに記録します。
 
-## [extractor インターフェース（`src/macros/manifest.jl`）](@id Extractor-interface-(src/macros/manifest.jl))
+## [extractor インターフェース（`src/extractor/manifest.jl`）](@id Extractor-interface-(src/extractor/manifest.jl))
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "manifest.jl")]
+Pages = [joinpath("src", "extractor", "manifest.jl")]
 ```
 
 ## [ツールチェーンの確認（`src/artifacts/toolchain_check.jl`）](@id Toolchain-check-(src/artifacts/toolchain_check.jl))
