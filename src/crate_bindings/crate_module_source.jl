@@ -731,17 +731,6 @@ function _emit_struct_code(info::RustStructInfo; strict::Symbol = _ffi_strict(),
 end
 
 """
-    _quote_preserved(preserved, call) -> Expr
-
-`GC.@preserve <objects> <call>`, or just `call` when `preserved` is empty.
-The expression twin of `_emit_preserved`: `GC.@preserve` needs at least one
-object, so an empty list must not produce the macro call at all.
-"""
-_quote_preserved(preserved, call) =
-    isempty(preserved) ? call : Expr(:macrocall, Expr(:., GlobalRef(Base, :GC), QuoteNode(Symbol("@preserve"))),
-                                     nothing, preserved..., call)
-
-"""
     _emit_preserved(preserve_str, call) -> String
 
 `GC.@preserve <objects>, <call>` as source text (through the file's

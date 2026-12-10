@@ -132,7 +132,7 @@ _release_460(ptr::Ptr{UInt8}, len::UInt, cap::UInt) = (_FREED_460[] += 1; nothin
         @test cmd.env == base.env
         @test cmd.dir == base.dir
         # No caller keeps only the executable.
-        for file in ("build/compiler.jl", "macros/generics.jl", "macros/manifest.jl")
+        for file in ("build/compiler.jl", "macros/generics.jl", "extractor/manifest.jl")
             @test !occursin("rustc().exec[1]", src_text(file))
         end
         if RustCall.check_rustc_available()

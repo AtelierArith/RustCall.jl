@@ -254,8 +254,9 @@ include("ffi/ffi_contract.jl")
 # How emitted code names Base, Core and RustCall without a name a crate item
 # could take (#528): `@_emitted`, `_emitted_type`, `_emitted_source`.
 include("ffi/emitted_names.jl")
-# rustc's `--error-format=json` diagnostics, read as data rather than as text
-# (#348). Depends on nothing; must precede compiler.jl, which probes with it.
+# A reader for Cargo's JSON output (`cargo metadata`, `--message-format=json`),
+# used by pyo3/pyo3.jl. Depends on nothing. Until #538 it also read rustc's
+# `--error-format=json` diagnostics, which is why it sits this early.
 include("build/json.jl")
 include("build/compiler.jl")
 include("ffi/codegen.jl")
@@ -314,7 +315,7 @@ include("macros/julia_functions.jl")
 include("macros/julia_names.jl")
 
 # FFI manifest consumption (rustcall-extract CLI); depends on the types above
-include("macros/manifest.jl")
+include("extractor/manifest.jl")
 
 # The toolchain preflight of #490: the resolved rustc/cargo, the supported
 # floor, and the extractor's status. Uses the compiler identity of
@@ -323,7 +324,6 @@ include("artifacts/toolchain_check.jl")
 
 # Phase 6: External crate bindings (Maturin-like feature)
 include("crate_bindings/crate_bindings.jl")
-include("crate_bindings/instances.jl")
 
 # The FFI surface report of #441: runs the wrapper generators of ruststr.jl
 # and crate_bindings.jl in collecting mode (#454) and builds nothing, so it

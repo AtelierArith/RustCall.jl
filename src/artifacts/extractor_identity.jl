@@ -203,7 +203,7 @@ cache directory name, or be logged.
 Build-script inputs (`CC`, `CFLAGS`, `PKG_CONFIG_PATH`, …) are a second,
 separately documented allowlist: see `ARTIFACT_BUILD_SCRIPT_ENV_NAMES`.
 
-`src/macros/manifest.jl` keeps its own, narrower `_is_cargo_env_key` allowlist for the
+`src/extractor/manifest.jl` keeps its own, narrower `_is_cargo_env_key` allowlist for the
 *cfg probe* snapshot that is embedded in generated code and replayed for a
 rebuild; this list is the one that reaches artifact keys. Extend this one.
 """

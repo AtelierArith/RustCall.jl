@@ -6,7 +6,7 @@
     RustFunctionSignature
 
 Signature of a Rust free function as recorded in the FFI manifest produced by
-`rustcall-extract` (see `src/macros/manifest.jl`). Julia never derives this from
+`rustcall-extract` (see `src/extractor/manifest.jl`). Julia never derives this from
 source text.
 
 # Fields
@@ -575,6 +575,17 @@ function _string_arg_plan(arg_names::Vector{String}, arg_types::Vector{String},
     end
     return bindings, preserved, call_args, frame
 end
+
+"""
+    _quote_preserved(preserved, call) -> Expr
+
+`GC.@preserve <objects> <call>`, or just `call` when `preserved` is empty.
+The expression twin of `_emit_preserved`: `GC.@preserve` needs at least one
+object, so an empty list must not produce the macro call at all.
+"""
+_quote_preserved(preserved, call) =
+    isempty(preserved) ? call : Expr(:macrocall, Expr(:., GlobalRef(Base, :GC), QuoteNode(Symbol("@preserve"))),
+                                     nothing, preserved..., call)
 
 """
     _in_callback_frame(frame, call::Expr) -> Expr

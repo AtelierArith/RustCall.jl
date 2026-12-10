@@ -15,11 +15,11 @@ crate (`@rust_crate`), whose features and build script RustCall does not
 control, decides target predicates alone (`cfg = :lenient`, `--cfg-lenient`).
 The predicate of every reported item is recorded in its `cfg` field.
 
-## Extractor interface (`src/macros/manifest.jl`)
+## Extractor interface (`src/extractor/manifest.jl`)
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "manifest.jl")]
+Pages = [joinpath("src", "extractor", "manifest.jl")]
 ```
 
 ## Toolchain check (`src/artifacts/toolchain_check.jl`)

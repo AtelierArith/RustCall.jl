@@ -31,7 +31,7 @@ hits=$(grep -rnE --include='*.jl' "$pattern" "$dir" | grep -vE "$allow" || true)
 
 if [[ -n "$hits" ]]; then
     echo "Julia source must not parse Rust syntax with regexes (see issue #264)."
-    echo "Use the FFI manifest from rustcall-extract (src/macros/manifest.jl) instead:"
+    echo "Use the FFI manifest from rustcall-extract (src/extractor/manifest.jl) instead:"
     echo
     echo "$hits"
     exit 1
