@@ -580,8 +580,9 @@ end
     _quote_preserved(preserved, call) -> Expr
 
 `GC.@preserve <objects> <call>`, or just `call` when `preserved` is empty.
-The expression twin of `_emit_preserved`: `GC.@preserve` needs at least one
-object, so an empty list must not produce the macro call at all.
+`GC.@preserve` needs at least one object, so an empty list must not produce
+the macro call at all. A written bindings file prints this same expression
+(#647).
 """
 _quote_preserved(preserved, call) =
     isempty(preserved) ? call : Expr(:macrocall, Expr(:., GlobalRef(Base, :GC), QuoteNode(Symbol("@preserve"))),
@@ -593,8 +594,8 @@ _quote_preserved(preserved, call) =
 `call`, or — when the plan pushed a `CallbackFrame` — `call` inside a
 `try … finally` that pops it, so the frame is gone whether the call returns,
 panics or raises (#296). Every wrapper generator wraps the expression that
-performs the `ccall` with this; the source-text emitter's twin is
-`_emit_in_callback_frame`.
+performs the `ccall` with this, and a written bindings file prints the
+result (#647).
 """
 function _in_callback_frame(frame::Union{Nothing, Symbol}, call::Expr)
     frame === nothing && return call
