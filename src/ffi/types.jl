@@ -253,16 +253,20 @@ Convert a RustStr (string slice) to a Julia String.
 This copies the data.
 """
 function rust_str_to_julia(rs::RustStr)
-    if rs.ptr == C_NULL || rs.len == 0
-        return ""
-    end
+    return _copy_rust_bytes(rs.ptr, rs.len)
+end
 
-    # Read the bytes
-    bytes = Vector{UInt8}(undef, rs.len)
-    unsafe_copyto!(pointer(bytes), rs.ptr, rs.len)
+"""
+    _copy_rust_bytes(ptr, len) -> String
 
-    # Convert to Julia String
-    return String(bytes)
+A Julia `String` holding a copy of the `len` bytes at `ptr`: `""` for a null
+pointer or an empty view. The one ptr+len → `String` copy behind every Rust
+string view and owned buffer read (#646), so the bytes are owned by Julia before
+the Rust side frees or reuses them.
+"""
+function _copy_rust_bytes(ptr::Ptr, len::Integer)
+    (ptr == C_NULL || len == 0) && return ""
+    return unsafe_string(Ptr{UInt8}(ptr), len)
 end
 
 """
