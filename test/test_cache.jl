@@ -554,9 +554,56 @@ end
         @test loaded2 !== nothing
         @test loaded2.functions == String[]
 
+        # Every value is escaped on the way out and read back with `parse_json`
+        # (#646): a `"`, a `\`, a control character or a `]` / `,` in a field
+        # round-trips instead of ending its string or array early.
+        test_key3 = "test_metadata_escaping_646"
+        awkward = "q\"uote \\back\\slash\\\" tab\tnl\nbell\x07 ü"
+        test_metadata3 = RustCall.CacheMetadata(
+            test_key3, awkward, "cfg \"x\" \\ y", "triple\\",
+            DateTime(2026, 12, 10, 1, 2, 3), ["f\"]", "a, b", "\\", ""]
+        )
+        RustCall.save_cache_metadata(test_key3, test_metadata3)
+        path3 = joinpath(RustCall.get_metadata_dir(), "$(test_key3).json")
+        @test RustCall.parse_json(read(path3, String)) isa Dict{String, Any}
+        loaded3 = RustCall.load_cache_metadata(test_key3)
+        @test loaded3 !== nothing
+        @test loaded3.cache_key == test_key3
+        @test loaded3.code_hash == awkward
+        @test loaded3.compiler_config == "cfg \"x\" \\ y"
+        @test loaded3.target_triple == "triple\\"
+        @test loaded3.created_at == DateTime(2026, 12, 10, 1, 2, 3)
+        @test loaded3.functions == ["f\"]", "a, b", "\\", ""]
+
+        # A file in the exact text the hand-printed writer produced before #646
+        # still loads.
+        test_key4 = "test_metadata_legacy_text_646"
+        write(joinpath(RustCall.get_metadata_dir(), "$(test_key4).json"), """
+        {
+          "cache_key": "$(test_key4)",
+          "code_hash": "abc",
+          "compiler_config": "2_false",
+          "target_triple": "x86_64-unknown-linux-gnu",
+          "created_at": "2025-06-15T12:30:00",
+          "functions": ["add", "multiply"]
+        }
+        """)
+        loaded4 = RustCall.load_cache_metadata(test_key4)
+        @test loaded4 !== nothing
+        @test loaded4.cache_key == test_key4
+        @test loaded4.code_hash == "abc"
+        @test loaded4.target_triple == "x86_64-unknown-linux-gnu"
+        @test loaded4.created_at == DateTime(2025, 6, 15, 12, 30, 0)
+        @test loaded4.functions == ["add", "multiply"]
+
+        # Text that is not JSON is reported and treated as absent, as before.
+        test_key5 = "test_metadata_garbage_646"
+        write(joinpath(RustCall.get_metadata_dir(), "$(test_key5).json"), "{ not json")
+        @test (@test_logs (:warn,) RustCall.load_cache_metadata(test_key5)) === nothing
+
         # Clean up test metadata files
         metadata_dir = RustCall.get_metadata_dir()
-        for k in [test_key, test_key2]
+        for k in [test_key, test_key2, test_key3, test_key4, test_key5]
             p = joinpath(metadata_dir, "$(k).json")
             isfile(p) && rm(p)
         end

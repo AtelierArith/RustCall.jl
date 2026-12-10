@@ -629,14 +629,12 @@ end
 # Julia -> Rust type names for monomorphization
 # ============================================================================
 
-const _JULIA_TO_RUST_TYPE = Base.ImmutableDict(Base.ImmutableDict{Type, String}(),
-    Int8 => "i8", Int16 => "i16", Int32 => "i32", Int64 => "i64",
-    UInt8 => "u8", UInt16 => "u16", UInt32 => "u32", UInt64 => "u64",
-    Float32 => "f32", Float64 => "f64",
-    Bool => "bool",
-    String => "*const u8",
-    Cstring => "*const u8",
-)
+# The spellings come from `JULIA_TO_RUST_TYPE_MAP` (`src/ffi/typetranslation.jl`),
+# the one Julia -> Rust table (#646). `Cvoid` is the one row a type argument
+# does not take: no generic is instantiated at `()` from Julia, so `Nothing`
+# stays the error of #595 rather than becoming `()`.
+_generic_type_spelling(jt::Type) =
+    jt === Cvoid ? nothing : get(JULIA_TO_RUST_TYPE_MAP, jt, nothing)
 
 """
     julia_type_to_rust_string(jt::Type) -> String
@@ -646,7 +644,8 @@ Rust spelling of a Julia type used to instantiate a generic parameter
 `ErrorException` for a type RustCall cannot name, listing what it can (#595).
 """
 function julia_type_to_rust_string(jt::Type)
-    haskey(_JULIA_TO_RUST_TYPE, jt) && return _JULIA_TO_RUST_TYPE[jt]
+    spelling = _generic_type_spelling(jt)
+    spelling === nothing || return spelling
     if jt isa DataType && !isempty(jt.parameters) && all(p -> p isa Type, jt.parameters)
         base = String(nameof(jt))
         params = join((julia_type_to_rust_string(p) for p in jt.parameters), ", ")
@@ -654,7 +653,7 @@ function julia_type_to_rust_string(jt::Type)
     end
     error(
         "no Rust spelling for the Julia type $(jt). RustCall can specialize a generic item " *
-        "for $(join(sort!(String[string(t) for t in keys(_JULIA_TO_RUST_TYPE)]), ", ")), " *
+        "for $(join(sort!(String[string(t) for t in keys(JULIA_TO_RUST_TYPE_MAP) if t !== Cvoid]), ", ")), " *
         "or for a parametric type whose parameters are among them; a trait bound Rust " *
         "implements for a type outside that set needs a Julia type in it.")
 end

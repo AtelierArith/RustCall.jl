@@ -73,8 +73,8 @@ if [[ -n "$hits" ]]; then
 fi
 
 # Rule 3: Julia's randomized `hash()` used to derive an identifier. Comment
-# lines and the *_hash helpers (stable_content_hash, hash_dependencies,
-# compute_crate_hash) are not this.
+# lines and the *_hash helpers (stable_content_hash, compute_crate_hash) are
+# not this.
 hits=$(grep -rnE --include='*.jl' '(^|[^A-Za-z0-9_.])hash\([^)]' "$dir" \
        | grep -viE '^[^:]*:[0-9]+: *#' \
        | grep -vE '[A-Za-z0-9_]hash\(' \

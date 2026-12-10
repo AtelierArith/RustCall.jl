@@ -257,28 +257,6 @@ end
             RustCall.cleanup_cargo_project(project)
         end
     end
-
-    @testset "hash_dependencies" begin
-        deps1 = [
-            RustCall.DependencySpec("ndarray", version="0.15"),
-            RustCall.DependencySpec("serde", version="1.0")
-        ]
-
-        deps2 = [
-            RustCall.DependencySpec("serde", version="1.0"),
-            RustCall.DependencySpec("ndarray", version="0.15")
-        ]
-
-        # Same dependencies in different order should produce same hash
-        hash1 = RustCall.hash_dependencies(deps1)
-        hash2 = RustCall.hash_dependencies(deps2)
-        @test hash1 == hash2
-
-        # Different dependencies should produce different hash
-        deps3 = [RustCall.DependencySpec("ndarray", version="0.16")]
-        hash3 = RustCall.hash_dependencies(deps3)
-        @test hash1 != hash3
-    end
 end
 
 @testset "Dependency Resolution" begin

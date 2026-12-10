@@ -184,3 +184,34 @@ function _json_number(s::String, i::Int)
     value === nothing && throw(JSONParseError("invalid number '$(text)'", start))
     return (value, i)
 end
+
+"""
+    _json_write_string(io::IO, s::AbstractString)
+
+Write `s` to `io` as one JSON string literal, quotes included: `"` and `\\`
+are backslash-escaped and every control character below U+0020 is written as
+`\\uXXXX` (`\\n`, `\\t`, `\\r` by name), so `parse_json` reads back exactly `s`.
+The writer for the cache metadata files (`src/artifacts/cache.jl`, #646).
+"""
+function _json_write_string(io::IO, s::AbstractString)
+    print(io, '"')
+    for c in s
+        if c == '"'
+            print(io, "\\\"")
+        elseif c == '\\'
+            print(io, "\\\\")
+        elseif c == '\n'
+            print(io, "\\n")
+        elseif c == '\t'
+            print(io, "\\t")
+        elseif c == '\r'
+            print(io, "\\r")
+        elseif c < ' '
+            print(io, "\\u", string(UInt32(c); base = 16, pad = 4))
+        else
+            print(io, c)
+        end
+    end
+    print(io, '"')
+    return nothing
+end

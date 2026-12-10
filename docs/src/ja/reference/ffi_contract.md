@@ -5,7 +5,7 @@ Rust → Julia の型対応は `src/ffi/ffi_contract.jl` に一元化されて�
 
 `rusttype_to_julia` はこの表を参照する薄い層です。独自の表を廃止した際（#276）、`"str"` は `Cstring` から `RustStr` へ、`"*const u8"` は `Cstring` から `Ptr{UInt8}` へ変更されました。Rust の `str` は `(ptr, len)` のファットポインタで参照する動的サイズの UTF-8 スライス、`*const u8` は単なるバイトポインタです。どちらも NUL 終端の C 文字列ではありません。
 
-Julia 型から Rust 表記は一意に決まらないため、逆方向には独自の表が残っています。
+Julia 型から Rust 表記は一意に決まらないため、逆方向には独自の表が残っています。表はこの一つだけです。`juliatype_to_rust` も、単相化するジェネリックの型引数を綴る `julia_type_to_rust_string` もこの表を参照します（`Cvoid` の行を除く、#646）。
 
 ```julia
 # Julia to Rust type mapping
@@ -14,14 +14,18 @@ const JULIA_TO_RUST_TYPE_MAP = Dict{Type, String}(
     Int16 => "i16",
     Int32 => "i32",
     Int64 => "i64",
+    Int128 => "i128",
     UInt8 => "u8",
     UInt16 => "u16",
     UInt32 => "u32",
     UInt64 => "u64",
+    UInt128 => "u128",
     Float32 => "f32",
     Float64 => "f64",
     Bool => "bool",
     Cvoid => "()",
+    String => "*const u8",
+    Cstring => "*const u8",
 )
 ```
 

@@ -215,6 +215,94 @@ end
     @test_throws ErrorException RustCall.julia_type_to_rust_string(Union{Int32, Float64})
 end
 
+@testset "One Julia -> Rust spelling table (#646)" begin
+    @test !isdefined(RustCall, :_JULIA_TO_RUST_TYPE)
+    # What both functions returned before the two tables were merged, pinned
+    # row by row (`nothing` = an error). The only change is that a generic can
+    # now be spelled at `Int128` / `UInt128`, which the FFI contract maps.
+    rows = Any[
+        # type                  juliatype_to_rust   julia_type_to_rust_string
+        (Int8,                  "i8",               "i8"),
+        (Int16,                 "i16",              "i16"),
+        (Int32,                 "i32",              "i32"),
+        (Int64,                 "i64",              "i64"),
+        (Int128,                "i128",             "i128"),
+        (UInt8,                 "u8",               "u8"),
+        (UInt16,                "u16",              "u16"),
+        (UInt32,                "u32",              "u32"),
+        (UInt64,                "u64",              "u64"),
+        (UInt128,               "u128",             "u128"),
+        (Float32,               "f32",              "f32"),
+        (Float64,               "f64",              "f64"),
+        (Bool,                  "bool",             "bool"),
+        (Cvoid,                 "()",               nothing),
+        (Char,                  nothing,            nothing),
+        (String,                "*const u8",        "*const u8"),
+        (Cstring,               "*const u8",        "*const u8"),
+        (RustCall.RustString,   "String",           nothing),
+        (RustCall.RustStr,      "&str",             nothing),
+        (Int,                   Sys.WORD_SIZE == 64 ? "i64" : "i32", Sys.WORD_SIZE == 64 ? "i64" : "i32"),
+        (UInt,                  Sys.WORD_SIZE == 64 ? "u64" : "u32", Sys.WORD_SIZE == 64 ? "u64" : "u32"),
+        (Ptr{Cvoid},            "*mut c_void",      nothing),
+        (Ptr{UInt8},            "*mut u8",          "Ptr<u8>"),
+        (Ptr{Int32},            "*mut i32",         "Ptr<i32>"),
+        (Ptr{Ptr{Int32}},       "*mut *mut i32",    "Ptr<Ptr<i32>>"),
+        (Ptr{Int128},           "*mut i128",        "Ptr<i128>"),
+        (Ptr{String},           "*mut *const u8",   "Ptr<*const u8>"),
+        (Ptr{Cstring},          "*mut *const u8",   "Ptr<*const u8>"),
+        (Complex{Float64},      nothing,            "Complex<f64>"),
+        (Complex{Int128},       nothing,            "Complex<i128>"),
+        (Ref{Int32},            nothing,            "Ref<i32>"),
+        (Vector{Int32},         nothing,            nothing),
+        (Float16,               nothing,            nothing),
+        (Symbol,                nothing,            nothing),
+        (Any,                   nothing,            nothing),
+    ]
+    for (T, ffi, generic) in rows
+        for (f, want) in ((RustCall.juliatype_to_rust, ffi),
+                          (RustCall.julia_type_to_rust_string, generic))
+            if want === nothing
+                @test_throws ErrorException f(T)
+            else
+                @test f(T) == want
+            end
+        end
+    end
+    # `Cstring` is a primitive type of its own, not a `Ptr`: its row is in the
+    # table, and the `Type{<:Ptr}` method never sees it.
+    @test !(Cstring <: Ptr)
+    @test RustCall.JULIA_TO_RUST_TYPE_MAP[Cstring] == "*const u8"
+    # The error lists what a generic can be spelled at, from the same table.
+    msg = try
+        RustCall.julia_type_to_rust_string(Float16); ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("Int128", msg) && occursin("UInt128", msg) && !occursin("Nothing", msg)
+end
+
+@testset "A generic instantiates at Int128 (#646)" begin
+    if !RustCall.check_rustc_available()
+        @test_skip "rustc is required for monomorphization"
+    elseif Sys.iswindows()
+        # MSVC has no native 128-bit integer, so Rust and Julia disagree on how
+        # `extern "C"` passes one (rust-lang/rust#54341; `ffi_contract.jl`).
+        @test RustCall.julia_type_to_rust_string(Int128) == "i128"
+        @test_skip "i128 / u128 do not round-trip through the MSVC C ABI"
+    else
+        rust"""
+        #[julia]
+        pub fn ident_646<T: Copy>(x: T) -> T { x }
+        """
+        @test RustCall.is_generic_function("ident_646")
+        big = (Int128(1) << 100) + 3
+        @test RustCall.call_generic_function("ident_646", big) === big
+        ubig = (UInt128(1) << 120) + 7
+        @test RustCall.call_generic_function("ident_646", ubig) === ubig
+        @test (@rust ident_646(big)::Int128) === big
+    end
+end
+
 @testset "Generic monomorphization" begin
     if !RustCall.check_rustc_available()
         @test_skip "rustc is required for monomorphization"
