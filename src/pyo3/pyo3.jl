@@ -551,12 +551,12 @@ function _wrapper_probe_context(crate_path::AbstractString, base_env::AbstractDi
                 # finds `.cargo/config.toml` from its working directory, and
                 # the probe project lives under RustCall's cache (#486).
                 manifest = joinpath(dir, "Cargo.toml")
-                cmd = setenv(`$(cargo()) rustc -q $flag $network --message-format=json --manifest-path $manifest -p $package --lib -- --print cfg`,
-                             env; dir = path)
+                cmd = cargo_command(`rustc -q $flag $network --message-format=json --manifest-path $manifest -p $package --lib -- --print cfg`,
+                                    env; dir = path)
                 out = read(cmd, String)
                 # `pkgid` requires Cargo.lock. The successful probe first
                 # resolves it, including for a fresh crate without a lockfile.
-                package_id = strip(read(setenv(`$(cargo()) pkgid $network --manifest-path $manifest -p $package`, env; dir = path), String))
+                package_id = strip(read(cargo_command(`pkgid $network --manifest-path $manifest -p $package`, env; dir = path), String))
                 # Package metadata is independent of feature resolution. Ask
                 # Cargo to expand workspace inheritance without traversing or
                 # downloading the target's entire dependency graph.
@@ -574,8 +574,8 @@ end
 
 function _cargo_package_metadata(path::AbstractString; env::AbstractDict, dir = path)
     manifest = abspath(joinpath(path, "Cargo.toml"))
-    parse_json(read(setenv(`$(cargo()) metadata $(_cargo_network_args(env)) --no-deps --format-version=1 --manifest-path $manifest`,
-                          env; dir = dir), String))
+    parse_json(read(cargo_command(`metadata $(_cargo_network_args(env)) --no-deps --format-version=1 --manifest-path $manifest`,
+                                 env; dir = dir), String))
 end
 
 function _cargo_package_environment(metadata::AbstractDict, package_id::AbstractString)
@@ -815,7 +815,7 @@ function _cargo_resolved_features(snapshot::BuildEnvSnapshot, crate_path::Abstra
                           "--format", "{p}|{f}", "--no-dedupe",
                           "--manifest-path", joinpath(dir, "Cargo.toml"), "-p", package,
                           _cargo_network_args(snapshot_env(snapshot))...]
-            read(pipeline(setenv(`$(cargo()) $args`, snapshot_env(snapshot); dir = path);
+            read(pipeline(cargo_command(`$args`, snapshot_env(snapshot); dir = path);
                           stderr = devnull), String)
         end
     catch e
@@ -2499,8 +2499,8 @@ function _resolved_pyo3_dependency(snapshot::BuildEnvSnapshot, crate_path::Abstr
         # in resolving a dependency graph; the configuration that does is what
         # the working directory reaches.
         env = snapshot_env(snapshot)
-        parse_json(read(setenv(`$(cargo()) metadata $(_cargo_network_args(env)) --format-version=1 --manifest-path $manifest --filter-platform $(get_default_target()) $(plan.feature_flags)`,
-                               env; dir = dirname(manifest)), String))
+        parse_json(read(cargo_command(`metadata $(_cargo_network_args(env)) --format-version=1 --manifest-path $manifest --filter-platform $(get_default_target()) $(plan.feature_flags)`,
+                                      env; dir = dirname(manifest)), String))
     catch e
         @debug "Could not resolve the target crate's pyo3 package" crate_path exception = e
         return empty_result

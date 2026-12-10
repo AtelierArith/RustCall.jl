@@ -1184,3 +1184,30 @@ using TOML
         @test first(b) == 5
     end
 end
+
+# A probe that fails answers `""` for that call only: memoizing it made every
+# later scan treat `#[cfg]`-disabled items as enabled for the rest of the
+# session (#649). `_reset_extractor_state!` forgets the successful answers too.
+@testset "a failed cfg probe is not memoized (#649)" begin
+    if !RustCall.check_rustc_available()
+        @test_skip "needs rustc"
+    else
+        bogus = String["--no-such-rustc-flag-649"]
+        @test RustCall._rustc_cfg_text(bogus) == ""
+        @test !haskey(RustCall._RUSTC_CFG_TEXT, bogus)
+        @test !isempty(RustCall._rustc_cfg_text())
+        @test haskey(RustCall._RUSTC_CFG_TEXT, RustCall._cfg_rustc_flags())
+
+        env = Dict{String, String}(ENV)
+        env["RUSTFLAGS"] = "--no-such-rustc-flag-649"
+        before = length(RustCall._CARGO_CFG_TEXT)
+        @test RustCall._cargo_cfg_text(env) == ""
+        @test length(RustCall._CARGO_CFG_TEXT) == before
+        @test !isempty(RustCall._cargo_cfg_text())
+        @test !isempty(RustCall._CARGO_CFG_TEXT)
+
+        RustCall._reset_extractor_state!()
+        @test isempty(RustCall._RUSTC_CFG_TEXT)
+        @test isempty(RustCall._CARGO_CFG_TEXT)
+    end
+end

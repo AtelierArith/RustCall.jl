@@ -196,7 +196,7 @@ function ensure_cargo_lockfile!(project::CargoProject;
     run_env = Dict{String, String}(env === nothing ? ENV : env)
     args = ["generate-lockfile"]
     append!(args, _cargo_network_args(run_env))
-    cmd = setenv(`$(cargo()) $args`, run_env; dir = project.path)
+    cmd = cargo_command(`$args`, run_env; dir = project.path)
     stderr_io = IOBuffer()
     ok = try
         success(pipeline(cmd; stdout = devnull, stderr = stderr_io))
@@ -470,8 +470,6 @@ function build_cargo_project(project::CargoProject; release::Bool = true,
                              locked::Bool = false,
                              target_directory::AbstractString = joinpath(project.path, "target"),
                              working_directory::AbstractString = project.path)
-    cargo_cmd = cargo()
-
     # The panic strategy is pinned twice: in the generated manifest and here,
     # in the environment Cargo runs under (#244). The manifest key already
     # beats an inherited `CARGO_PROFILE_RELEASE_PANIC`, but a *dependency*
@@ -518,7 +516,7 @@ function build_cargo_project(project::CargoProject; release::Bool = true,
             # the inherited one so profile overrides and RUSTFLAGS match; the
             # pinned panic strategy and target directory are applied on top of
             # either.
-            cmd = setenv(`$cargo_cmd $build_args`, build_env; dir = String(working_directory))
+            cmd = cargo_command(`$build_args`, build_env; dir = String(working_directory))
             proc = run(pipeline(cmd, stdout=stdout_io, stderr=stderr_io), wait=false)
             wait(proc)
 
@@ -560,21 +558,6 @@ function build_cargo_project(project::CargoProject; release::Bool = true,
     lib_path = get_built_library_path(project, release; target_directory = abspath(target_directory))
 
     if !isfile(lib_path)
-        # On Windows, Cargo may generate library files without the "lib" prefix
-        # Try alternative path without "lib" prefix
-        if Sys.iswindows()
-            lib_name = get_project_lib_name(project)
-            # Remove "lib" prefix if present
-            if startswith(lib_name, "lib")
-                alt_lib_name = lib_name[4:end]  # Remove "lib" prefix
-                target_dir = release ? "release" : "debug"
-                alt_lib_path = joinpath(abspath(target_directory), target_dir, alt_lib_name)
-                if isfile(alt_lib_path)
-                    return alt_lib_path
-                end
-            end
-        end
-
         throw(CargoBuildError(
             "Library not found after build",
             "Expected library at: $lib_path",
@@ -599,7 +582,7 @@ Get the path to the built library for a Cargo project.
 
 # Note
 The path follows Cargo's target directory structure:
-- Release: target/release/libname.dylib (or .so, .dll)
+- Release: target/release/libname.dylib (`libname.so`, `name.dll`)
 - Debug: target/debug/libname.dylib
 """
 function get_built_library_path(project::CargoProject, release::Bool;

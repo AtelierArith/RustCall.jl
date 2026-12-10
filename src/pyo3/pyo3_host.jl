@@ -403,8 +403,8 @@ function _pyo3_host_cargo_cmd(snapshot::BuildEnvSnapshot, crate_path::AbstractSt
     # In the crate's directory through the command's `dir`, never a
     # process-wide `cd`, which would move every other task's relative paths
     # for the length of the build (#461).
-    cmd = setenv(isempty(rustc_args) ? `$(cargo()) $args` : `$(cargo()) $args -- $rustc_args`,
-                 env; dir = String(crate_path))
+    cmd = cargo_command(isempty(rustc_args) ? `$args` : `$args -- $rustc_args`,
+                        env; dir = String(crate_path))
     return cmd, target_dir, package
 end
 

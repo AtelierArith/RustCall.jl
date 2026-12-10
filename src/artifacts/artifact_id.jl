@@ -723,8 +723,9 @@ the lockfile's own crate takes that dependency by path from this package's
 or an unrelated crate that happens to be called `rustcall_julia_core` keeps its
 version like any other.
 """
-const RUSTCALL_RELEASE_CRATES = ("rustcall_julia_core", "rustcall_extract",
-                                 "rustcall_julia_macros", "rustcall_julia_macros_impl")
+# The same tuple `src/artifacts/extractor_identity.jl` defines (included first,
+# and alone by `deps/build.jl`), so the two lists cannot drift apart (#649).
+const RUSTCALL_RELEASE_CRATES = EXTRACTOR_RELEASE_CRATES
 
 # This package's own directory for one of `RUSTCALL_RELEASE_CRATES`, canonical.
 _rustcall_release_crate_dir(name::AbstractString) =
@@ -1497,8 +1498,7 @@ function _cargo_tree(manifest::AbstractString, locked::Bool;
     locked && push!(args, "--locked")
     CARGO_TREE_INVOCATIONS[] += 1
     return try
-        cmd = env === nothing ? `$(cargo()) $(args)` :
-              setenv(`$(cargo()) $(args)`, Dict{String, String}(env))
+        cmd = env === nothing ? `$(cargo()) $(args)` : cargo_command(`$(args)`, env)
         read(pipeline(cmd; stderr = devnull), String)
     catch
         ""

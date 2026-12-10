@@ -309,18 +309,17 @@ end
 """
     get_project_lib_name(project::CargoProject) -> String
 
-Get the library file name for the project (platform-specific).
-
-# Returns
-- Library filename (e.g., "libmy_project.dylib" on macOS)
+Get the library file name for the project (platform-specific): the file Cargo
+writes for its `cdylib`, spelled by `_cdylib_filename` — `libmy_project.so`,
+`libmy_project.dylib`, and `my_project.dll` with no `lib` prefix on Windows
+(#649).
 """
 function get_project_lib_name(project::CargoProject)
-    lib_ext = get_library_extension()
     # The library target's name: `[lib] name` when the project's manifest sets
     # one, otherwise the package name, with `-` mapped to `_` as Cargo does
     # (`crate_rust_identifier`, #461).
     manifest = joinpath(project.path, "Cargo.toml")
     cargo_toml = isfile(manifest) ? TOML.parsefile(manifest) : Dict{String, Any}()
     crate_name = crate_rust_identifier(project.name, cargo_toml)
-    "lib$(crate_name)$(lib_ext)"
+    return _cdylib_filename(crate_name)
 end
