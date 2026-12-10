@@ -580,24 +580,6 @@ end
 rebuild_crate(crate_path::AbstractString; build_options::NamedTuple = crate_build_options()) =
     rebuild_crate(_bare_build_record(crate_path, build_options))
 
-"""
-    _get_library_filename(crate_name::String) -> String
-
-Get the platform-specific library filename for a crate.
-"""
-function _get_library_filename(crate_name::String)
-    # Replace hyphens with underscores (Rust convention)
-    lib_base = replace(crate_name, "-" => "_")
-
-    if Sys.iswindows()
-        return "$lib_base.dll"
-    elseif Sys.isapple()
-        return "lib$lib_base.dylib"
-    else
-        return "lib$lib_base.so"
-    end
-end
-
 # ============================================================================
 # Watch Task
 # ============================================================================

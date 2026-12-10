@@ -69,22 +69,28 @@ const SAMPLE_CRATE_PATH = joinpath(@__DIR__, "fixtures", "sample_crate")
         RustCall.set_hot_reload_global(true)
     end
 
-    @testset "Library filename" begin
-        # Test platform-specific library filename generation
-        filename = RustCall._get_library_filename("my_crate")
-
-        if Sys.iswindows()
-            @test filename == "my_crate.dll"
-        elseif Sys.isapple()
-            @test filename == "libmy_crate.dylib"
-        else
-            @test filename == "libmy_crate.so"
-        end
-
-        # Test hyphen to underscore conversion
-        filename2 = RustCall._get_library_filename("my-rust-crate")
-        if Sys.isapple()
-            @test filename2 == "libmy_rust_crate.dylib"
+    @testset "Library filename (#649)" begin
+        # The file a reload's build is found at: `get_project_lib_name`, which
+        # spells it with the one cdylib name of `src/native_layout.jl` — no
+        # `lib` prefix on Windows, where Cargo writes `name.dll`.
+        mktempdir() do dir
+            project = RustCall.CargoProject("my-rust-crate", "0.1.0", RustCall.DependencySpec[],
+                                            "2021", dir)
+            filename = RustCall.get_project_lib_name(project)
+            @test filename == RustCall._cdylib_filename("my_rust_crate")
+            if Sys.iswindows()
+                @test filename == "my_rust_crate.dll"
+            elseif Sys.isapple()
+                @test filename == "libmy_rust_crate.dylib"
+            else
+                @test filename == "libmy_rust_crate.so"
+            end
+            # `[lib] name` decides when the manifest sets one.
+            write(joinpath(dir, "Cargo.toml"),
+                  "[package]\nname = \"my-rust-crate\"\nversion = \"0.1.0\"\n\n[lib]\nname = \"other\"\n")
+            @test RustCall.get_project_lib_name(project) == RustCall._cdylib_filename("other")
+            @test RustCall.get_built_library_path(project, true; target_directory = dir) ==
+                  joinpath(dir, "release", RustCall._cdylib_filename("other"))
         end
     end
 
