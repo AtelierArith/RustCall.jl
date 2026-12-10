@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   UTC), returns the number of entries removed, and also ages Cargo-built
   libraries and their `.cfg` sidecars; the lockfile store is left alone
   ([#643](https://github.com/AtelierArith/RustCall.jl/issues/643)).
+- A module written by `write_bindings_to_file` defines the field accessors
+  `get_<f>(obj)` / `set_<f>!(obj, v)`, as `@rust_crate` always did; they were
+  missing from written files although both names were reserved and documented.
+  The documentation spelled the setter `set_x`; it is `set_x!`
+  ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
 
 ## [0.10.7] - 2026-11-29
 

@@ -223,7 +223,7 @@ The definitions are: free functions, struct types and their constructors,
 static methods (the typed form, and the bare form unless
 `_static_method_collisions` withholds it — the helper the emitters use),
 instance methods and properties. With `accessors`, also the `get_<f>` /
-`set_<f>!` helpers of the crate expression emitter. `modules` are the Rust
+`set_<f>!` helpers both crate emitters define (#647). `modules` are the Rust
 segments of the child modules.
 
 Every name is the one the emitter binds (`julia_function_name`,

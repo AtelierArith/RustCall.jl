@@ -1036,7 +1036,7 @@ Generated struct wrappers support Julia's property access syntax for natural fie
 ```julia
 # Instead of calling accessor functions directly:
 get_x(p)
-set_x(p, 5.0)
+set_x!(p, 5.0)
 
 # You can use dot notation:
 p.x        # Get field value

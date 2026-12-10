@@ -257,7 +257,8 @@ _emitted_type(x::Tuple) = map(_emitted_type, x)
 `ex` as the source-text emitter writes it: every `GlobalRef` spelled through the
 generated module's `rustcall′` aliases (`rustcall′Base.getfield`,
 `rustcall′RustCall.ffi_string_argument`) rather than by the module's plain
-name, which a crate item could take.
+name, which a crate item could take, and no line node (a written file carries
+no path of the machine that wrote it).
 """
 _emitted_source(ex) = string(_emitted_aliased(ex))
 
@@ -279,7 +280,13 @@ function _emitted_aliased(x)
         x.name === nameof(x.mod) && return root
         return Expr(:., root, QuoteNode(x.name))
     elseif x isa Expr
-        return Expr(x.head, map(_emitted_aliased, x.args)...)
+        # No line node survives into a written file: it would carry a path of
+        # the machine that wrote it (#647). A macro call keeps its slot, as
+        # `nothing`; anywhere else the node is dropped.
+        if x.head === :macrocall
+            return Expr(:macrocall, map(a -> a isa LineNumberNode ? nothing : _emitted_aliased(a), x.args)...)
+        end
+        return Expr(x.head, (_emitted_aliased(a) for a in x.args if !(a isa LineNumberNode))...)
     end
     return x
 end
