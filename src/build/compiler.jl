@@ -77,23 +77,79 @@ end
 """
     get_default_target() -> String
 
-Get the default target triple for the current platform.
+The target triple RustCall builds for: the host triple of the `rustc`
+RustToolChain resolves (the `host:` line of `rustc -vV`), when it describes a
+library this Julia process can load — same architecture (`Sys.ARCH`) and
+operating system. Otherwise, or when `rustc` cannot be asked, a triple derived
+from `Sys.ARCH` and the OS (`_fallback_target_triple`).
+
+The answer feeds `--target` and every direct-`rustc` artifact key, so on the
+platforms RustCall supports (x86_64 / aarch64 Linux-gnu, macOS, Windows-msvc)
+it is the same string the fixed table gave before #649; elsewhere — aarch64
+Windows, musl, FreeBSD, other architectures — the toolchain's own host triple
+replaces a guess that named another platform.
+
+Memoized for the session once `rustc` answered (computed outside STATE,
+published if absent); a failed probe is not memoized.
 """
-function get_default_target()
-    if Sys.iswindows()
-        return Sys.ARCH == :x86_64 ? "x86_64-pc-windows-msvc" : "i686-pc-windows-msvc"
-    elseif Sys.isapple()
-        if Sys.ARCH == :aarch64
-            return "aarch64-apple-darwin"
-        else
-            return "x86_64-apple-darwin"
-        end
+function get_default_target()::String
+    cached = _HOST_TARGET_TRIPLE[]::String
+    isempty(cached) || return cached
+    host = try
+        _rustc_host_triple(read(rustc_command(["-vV"]), String))
+    catch e
+        e isa InterruptException && rethrow()
+        @debug "Could not ask rustc for its host triple" exception = e
+        nothing
+    end
+    (host === nothing || !_loadable_target(host)) && return _fallback_target_triple()
+    return _state_read(_HOST_TARGET_TRIPLE) do value
+        isempty(value[]) && (value[] = host)
+        value[]
+    end
+end
+
+# The host triple `get_default_target` settled on, once `rustc` answered.
+const _HOST_TARGET_TRIPLE = _state_view(:host_target_triple, Ref{String}(""))
+
+# The `host:` line of `rustc -vV` output, or `nothing`.
+function _rustc_host_triple(verbose_version::AbstractString)
+    for line in eachline(IOBuffer(verbose_version))
+        startswith(line, "host:") || continue
+        triple = strip(line[ncodeunits("host:") + 1:end])
+        return isempty(triple) ? nothing : String(triple)
+    end
+    return nothing
+end
+
+# Whether a library built for `triple` is one this process can load: its
+# architecture is `arch` (an x86_64 Julia under Rosetta with an aarch64 `rustc`,
+# or a 32-bit Julia beside a 64-bit toolchain, is not) and its OS is this one.
+function _loadable_target(triple::AbstractString; arch::Symbol = Sys.ARCH,
+                          os::Union{Nothing, String} = _host_os_token())
+    rust_arch = first(split(triple, '-'))
+    julia_arch = arch === :armv7l ? "armv7" : arch === :powerpc64le ? "powerpc64le" : String(arch)
+    startswith(rust_arch, julia_arch) || return false
+    return os === nothing || occursin(os, triple)
+end
+
+# The word a Rust target triple spells this process's OS with, or `nothing`
+# when RustCall does not know it (the architecture alone then decides).
+_host_os_token() = Sys.iswindows() ? "windows" : Sys.isapple() ? "darwin" :
+                   Sys.islinux() ? "linux" : Sys.isfreebsd() ? "freebsd" : nothing
+
+# The triple for this platform when `rustc` cannot say: the table
+# `get_default_target` always used before #649, which is the host triple of the
+# supported platforms.
+function _fallback_target_triple(; arch::Symbol = Sys.ARCH, windows::Bool = Sys.iswindows(),
+                                 apple::Bool = Sys.isapple())
+    if windows
+        return arch === :x86_64 ? "x86_64-pc-windows-msvc" :
+               arch === :aarch64 ? "aarch64-pc-windows-msvc" : "i686-pc-windows-msvc"
+    elseif apple
+        return arch === :aarch64 ? "aarch64-apple-darwin" : "x86_64-apple-darwin"
     else  # Linux and others
-        if Sys.ARCH == :aarch64
-            return "aarch64-unknown-linux-gnu"
-        else
-            return "x86_64-unknown-linux-gnu"
-        end
+        return arch === :aarch64 ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu"
     end
 end
 

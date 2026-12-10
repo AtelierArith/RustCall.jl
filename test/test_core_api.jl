@@ -230,6 +230,38 @@ using Test
         target = RustCall.get_default_target()
         @test !isempty(target)
         @test occursin("-", target)  # Target triples contain dashes
+
+        # The host triple comes from `rustc -vV` (#649); on the supported
+        # platforms it is the string the fixed table gave, so keys do not move.
+        @test RustCall._rustc_host_triple("rustc 1.90.0\nbinary: rustc\nhost: aarch64-pc-windows-msvc\nrelease: 1.90.0\n") ==
+              "aarch64-pc-windows-msvc"
+        @test RustCall._rustc_host_triple("rustc 1.90.0\n") === nothing
+        for (arch, windows, apple, triple) in (
+                (:x86_64, false, false, "x86_64-unknown-linux-gnu"),
+                (:aarch64, false, false, "aarch64-unknown-linux-gnu"),
+                (:x86_64, false, true, "x86_64-apple-darwin"),
+                (:aarch64, false, true, "aarch64-apple-darwin"),
+                (:x86_64, true, false, "x86_64-pc-windows-msvc"))
+            @test RustCall._fallback_target_triple(; arch, windows, apple) == triple
+        end
+        @test RustCall._fallback_target_triple(; arch = :aarch64, windows = true, apple = false) ==
+              "aarch64-pc-windows-msvc"
+        # A host the process could not load a library for is not taken.
+        @test RustCall._loadable_target("aarch64-apple-darwin"; arch = :aarch64, os = "darwin")
+        @test !RustCall._loadable_target("aarch64-apple-darwin"; arch = :x86_64, os = "darwin")
+        @test !RustCall._loadable_target("x86_64-pc-windows-msvc"; arch = :i686, os = "windows")
+        @test !RustCall._loadable_target("x86_64-unknown-linux-gnu"; arch = :x86_64, os = "darwin")
+        @test RustCall._loadable_target("x86_64-unknown-linux-musl"; arch = :x86_64, os = "linux")
+        @test RustCall._loadable_target("x86_64-unknown-freebsd"; arch = :x86_64, os = "freebsd")
+        @test RustCall._loadable_target("armv7-unknown-linux-gnueabihf"; arch = :armv7l, os = "linux")
+        if RustCall.check_rustc_available()
+            host = RustCall._rustc_host_triple(read(RustCall.rustc_command(["-vV"]), String))
+            @test target == (RustCall._loadable_target(host) ? host : RustCall._fallback_target_triple())
+            if (Sys.islinux() || Sys.isapple() || Sys.iswindows()) && Sys.ARCH in (:x86_64, :aarch64) &&
+               !(Sys.iswindows() && Sys.ARCH === :aarch64) && endswith(host, r"gnu|darwin|msvc")
+                @test target == RustCall._fallback_target_triple()
+            end
+        end
     end
 
     # Only run rustc tests if rustc is available
