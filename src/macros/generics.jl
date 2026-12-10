@@ -2056,9 +2056,15 @@ Call a monomorphized function through its `FunctionInfo`. String arguments
 and passed as `(ptr, len)` byte pairs kept alive for the duration of the call,
 and a string return (`info.string_return`) is copied out of the owned or
 borrowed buffer, exactly as the generated wrappers of non-generic `#[julia]`
-functions do.
+functions do. An `Option<&str>` argument (`"option_str"`) travels as the three
+slots its wrapper takes: an `i32` presence tag and the `(ptr, len)` pair.
+
+An argument whose ABI this path cannot lower (`_MONOMORPHIZED_ARG_ABIS`) is
+refused with a `RustError` before anything is passed to Rust (#642): passing it
+as one converted slot handed the wrapper fewer arguments than it reads.
 """
 function _call_monomorphized(info::FunctionInfo, args...)
+    _check_monomorphized_arg_abis(info)
     # The channel was resolved when `info` was built, against the same handle
     # `func_ptr` came from — so it is the channel of the wrapper that is about
     # to run, whatever has happened to the library's *name* since (#244, #277).
@@ -2077,7 +2083,16 @@ function _call_monomorphized(info::FunctionInfo, args...)
     strings = String[]
     call_args = Any[]
     for (i, (arg, abi)) in enumerate(zip(args, info.arg_abis))
-        if _is_string_abi(abi)
+        if abi == "option_str"
+            # `Option<&str>` (#612, #642): the presence tag, then the bytes of
+            # a call-scoped buffer — empty for `nothing`, which the tag marks
+            # absent.
+            s = ffi_optional_string_argument(arg, i, info.name)
+            push!(strings, s)
+            push!(call_args, arg === nothing ? Int32(0) : Int32(1))
+            push!(call_args, pointer(s))
+            push!(call_args, sizeof(s) % Csize_t)
+        elseif _is_string_abi(abi)
             # The same UTF-8 check the non-generic wrappers make (#246). A
             # `FunctionInfo` records ABIs, not parameter names, so the message
             # names the position; the specialization's exported symbol is the
@@ -2105,6 +2120,29 @@ function _call_monomorphized(info::FunctionInfo, args...)
         end
         guard_rust_panic_ptr(result, channel, info.name)
     end
+end
+
+"""
+    _MONOMORPHIZED_ARG_ABIS
+
+The manifest argument ABIs `_call_monomorphized` lowers: a plain slot (`""`),
+a string byte pair (`"string"`, `"str"`) and an optional string
+(`"option_str"`); `_check_monomorphized_arg_abis` also accepts a borrowed
+`#[julia]` struct handle (`_is_handle_abi`). A slice, an
+optional slice or scalar, a callback and an optional borrow take slots this
+path does not build; a specialization with one is refused (#642).
+"""
+const _MONOMORPHIZED_ARG_ABIS = ("", "string", "str", "option_str")
+
+function _check_monomorphized_arg_abis(info::FunctionInfo)
+    for (i, abi) in enumerate(info.arg_abis)
+        (abi in _MONOMORPHIZED_ARG_ABIS || _is_handle_abi(abi)) && continue
+        throw(RustError("argument #$(i) of the generic instantiation `$(info.name)` has " *
+                        "the `$(abi)` ABI, which a generic function cannot pass yet; " *
+                        "only plain values, strings, `Option<&str>` and borrowed " *
+                        "`#[julia]` structs are supported in a generic signature (#642)"))
+    end
+    return nothing
 end
 
 """

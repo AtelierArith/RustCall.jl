@@ -1781,7 +1781,7 @@ byte buffer the shim ignores, and any `AbstractString` goes through
 number — is an `ArgumentError` before the pointer is handed to Rust, so
 absence cannot be confused with an ordinary conversion failure.
 """
-function ffi_optional_string_argument(value, arg_name::AbstractString,
+function ffi_optional_string_argument(value, arg_name::Union{AbstractString, Integer},
                                       context::AbstractString)
     value === nothing && return ""
     value isa AbstractString || throw(ArgumentError(
