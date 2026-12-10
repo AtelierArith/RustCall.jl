@@ -498,7 +498,10 @@ function _crate_field_read(info::RustStructInfo, field_name::AbstractString,
             end
         end
     elseif ffi_owned_vec_return(c)
-        element_type = c.surface_type.parameters[1]
+        # A `GlobalRef`, not the `DataType`: the source-text emitter prints
+        # this template, and a printed `Int32` is a name a crate item can take
+        # (#528, #647).
+        element_type = _emitted_type(ffi_type_expr(c.surface_type.parameters[1]))
         return @_emitted quote
             let (rustcall′fp, rustcall′channel, rustcall′freep, rustcall′alive) = _vec_target($cache, $name, $(c.free_symbol))
                 rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustVec, $self_ptr_expr), rustcall′channel, $name)
@@ -540,7 +543,7 @@ function _crate_field_write(info::RustStructInfo, field_name::AbstractString,
                             self_ptr_expr, value_expr, cache::Symbol)
     name = String(setter_symbol)
     if get(info.field_abis, field_name, "") == "vec"
-        element_type = ffi_vec_element_type(get(info.field_vec_elements, field_name, ""))
+        element_type = _emitted_type(ffi_type_expr(ffi_vec_element_type(get(info.field_vec_elements, field_name, ""))))
         return @_emitted quote
             let rustcall′values = collect($element_type, $value_expr),
                 (rustcall′fp, rustcall′channel) = _call_target($cache, $name)

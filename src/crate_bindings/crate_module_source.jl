@@ -662,6 +662,19 @@ function _emit_struct_code(info::RustStructInfo; strict::Symbol = _ffi_strict(),
         push!(lines, "")
     end
 
+    # `get_<f>` / `set_<f>!`: the expression emitter's own accessor `Expr`,
+    # printed, so a written file and an `@rust_crate` module define the same
+    # helpers (#647).
+    for (field_name, field_type) in info.fields
+        if field_is_accessible(info, field_name) || field_is_writable(info, field_name)
+            accessors = Base.remove_linenums!(_generate_crate_field_accessor(info, field_name, field_type))
+            for accessor in accessors.args, statement in Base.remove_linenums!(accessor).args
+                push!(lines, _emitted_source(statement))
+            end
+            push!(lines, "")
+        end
+    end
+
     # Property access. The same split as `_generate_property_accessors`: a
     # getter branch per readable field, a setter branch per writable one, and
     # a write-only `#[pyo3(set)]` field is a property with no read (#307 review).

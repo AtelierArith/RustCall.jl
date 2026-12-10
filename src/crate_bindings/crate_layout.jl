@@ -119,7 +119,7 @@ function _check_module_names(tree::ModuleNode)
     # Two items of this node the emitters would define under one Julia name
     # and scope — a Rust name Julia reserves meeting the name it is renamed
     # to, a method meeting a field accessor, two submodules (#514). The
-    # expression emitter's `get_<f>` / `set_<f>!` helpers are counted.
+    # `get_<f>` / `set_<f>!` helpers both emitters define are counted.
     _check_julia_name_clashes(tree.functions, tree.structs, where_;
                               modules = [last(child.path) for child in tree.children],
                               accessors = true)
@@ -361,18 +361,18 @@ function _submodule_exprs(node::ModuleNode)
 end
 
 """
-    _function_declarations(node::ModuleNode; accessors) -> Vector{String}
+    _function_declarations(node::ModuleNode) -> Vector{String}
 
 Every function name the emitters define in `node`'s module that is not a type
-or a submodule (free functions, static and instance methods, and with
-`accessors` the expression emitter's `get_<f>` / `set_<f>!`), read off
+or a submodule (free functions, static and instance methods, and the
+`get_<f>` / `set_<f>!` accessors both emitters define, #647), read off
 `julia_definitions`. Each is declared `function <name> end` before any method,
 so it is a new function of this module whatever it is called: a method defined
 under a name the module only sees through `using Base` — `fn Int32`,
 `fn String` — would otherwise extend Base's constructor (#528).
 """
-function _function_declarations(node::ModuleNode; accessors::Bool)
-    defs = julia_definitions(node.functions, node.structs; accessors = accessors)
+function _function_declarations(node::ModuleNode)
+    defs = julia_definitions(node.functions, node.structs; accessors = true)
     types = Set(d.name for d in defs if d.scope === :binding)
     names = String[]
     for d in defs
@@ -384,10 +384,10 @@ function _function_declarations(node::ModuleNode; accessors::Bool)
 end
 
 _function_declarations_expr(node::ModuleNode) =
-    Expr(:block, (Expr(:function, Symbol(n)) for n in _function_declarations(node; accessors = true))...)
+    Expr(:block, (Expr(:function, Symbol(n)) for n in _function_declarations(node))...)
 
 function _function_declarations_source(node::ModuleNode)
-    names = _function_declarations(node; accessors = false)
+    names = _function_declarations(node)
     isempty(names) && return String[]
     return vcat("# Every function this module defines is its own (#528).",
                 ["function $n end" for n in names], "")
