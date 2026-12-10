@@ -101,7 +101,9 @@ function build_native_product(kind::Symbol, what::AbstractString)
         # (`.cargo/config.toml`, walking up) from the directory it is invoked
         # in, not from the manifest's, and the identity written below (#409)
         # describes the build whose configuration is discovered from there.
-        run(setenv(`$(cargo()) $args`, build_env; dir = crate_dir))
+        # `toolchain_cargo_command`, not `setenv`: the artifact `cargo` needs
+        # the `RUSTC` RustToolChain attached to it (#649).
+        run(toolchain_cargo_command(cargo(), args, build_env; dir = crate_dir))
         println("  ✓ Cargo build completed successfully")
     catch e
         error("""

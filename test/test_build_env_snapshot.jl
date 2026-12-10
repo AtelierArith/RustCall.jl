@@ -205,7 +205,7 @@ function _besn_violations(name::Symbol, body; entry::Bool)
         end
         x isa Expr || return
         if x.head === :macrocall && x.args[1] === Symbol("@cmd")
-            in_setenv || push!(problems, "$(name) builds a command outside `setenv` / `snapshot_cmd`")
+            in_setenv || push!(problems, "$(name) builds a command outside `setenv` / `snapshot_cmd` / `cargo_command`")
             return
         end
         if x.head === :call
@@ -234,7 +234,9 @@ function _besn_violations(name::Symbol, body; entry::Bool)
                     end
                 end
             end
-            inner = in_setenv || f === :setenv || f === :snapshot_cmd
+            # `cargo_command(args, env)` is `setenv` with the toolchain's
+            # own variables laid over `env` (#649).
+            inner = in_setenv || f === :setenv || f === :snapshot_cmd || f === :cargo_command
             foreach(a -> walk(a, inner), x.args)
             return
         end
@@ -683,5 +685,64 @@ end
                 artifact.module_name, python, artifact.ext_suffix, artifact.fingerprint)
             @test again.key == artifact.key
         end
+    end
+
+    # `setenv` replaces a command's whole environment, so a build environment
+    # set on a command made from `cargo()` dropped the `RUSTC` RustToolChain
+    # attaches to its artifact Cargo, which then finds no compiler on a machine
+    # with no system toolchain (#649). `cargo_command` lays exactly the
+    # toolchain's variables over the environment the build decided.
+    @testset "a Cargo command keeps the toolchain's own variables (#649)" begin
+        vars(cmd) = Dict(String(first(p)) => String(last(p))
+                         for p in (split(e, '='; limit = 2) for e in cmd.env))
+        base = setenv(`/opt/toolchain/bin/cargo`,
+                      ["RUSTC=/opt/toolchain/bin/rustc", "RUSTUP_HOME=/opt/rustup",
+                       "CARGO_HOME=/opt/cargo", "RUSTUP_TOOLCHAIN=1.90.0",
+                       "STALE=live ENV when cargo() ran"])
+        env = Dict("PATH" => "/usr/bin", "STALE" => "the snapshot", "RUSTC" => "/user/rustc")
+        cmd = RustCall.cargo_command(`build --release`, env; dir = _BESN_ROOT, base = base)
+        @test cmd.exec == ["/opt/toolchain/bin/cargo", "build", "--release"]
+        @test cmd.dir == _BESN_ROOT
+        got = vars(cmd)
+        # The toolchain's variables win; nothing else of `cargo()`'s copy of
+        # `ENV` reaches the command.
+        for key in RustCall.TOOLCHAIN_CARGO_ENV_KEYS
+            @test got[key] == vars(base)[key]
+        end
+        @test got["STALE"] == "the snapshot"
+        @test got["PATH"] == "/usr/bin"
+        @test Set(keys(got)) == union(Set(keys(env)), Set(RustCall.TOOLCHAIN_CARGO_ENV_KEYS))
+        # The other platform's set, through the shared helper.
+        other = Sys.iswindows() ? ("RUSTC",) : ("RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN")
+        got = vars(RustCall.toolchain_cargo_command(base, `build`, env; keys = other))
+        for key in other
+            @test got[key] == vars(base)[key]
+        end
+        # A system Cargo carries no environment: the command runs under `env`.
+        @test vars(RustCall.cargo_command(`build`, env; base = `/usr/bin/cargo`)) == env
+
+        # No command made from `cargo()` has its environment replaced anywhere
+        # in `src/`: an environment goes through `cargo_command`.
+        problems = String[]
+        # A command literal is a string the `@cmd` macro parses later, so
+        # `cargo()` inside one is found in that string.
+        has_cargo_call(x) = (x isa AbstractString && occursin("\$(cargo())", x)) ||
+            (x isa Expr && ((x.head === :call && x.args[1] === :cargo && length(x.args) == 1) ||
+                            any(has_cargo_call, x.args)))
+        function walk(x, file)
+            x isa Expr || return
+            if x.head === :call && x.args[1] in (:setenv, :addenv) && has_cargo_call(x)
+                push!(problems, "$(file): $(x)")
+                return
+            end
+            foreach(a -> walk(a, file), x.args)
+        end
+        for (root, _, files) in walkdir(joinpath(_BESN_ROOT, "src")), f in files
+            endswith(f, ".jl") || continue
+            path = joinpath(root, f)
+            walk(Meta.parseall(read(path, String); filename = path), relpath(path, _BESN_ROOT))
+        end
+        foreach(println, problems)
+        @test isempty(problems)
     end
 end

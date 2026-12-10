@@ -173,6 +173,17 @@ function rustc_command(args::AbstractVector{<:AbstractString}; base::Cmd = rustc
 end
 
 """
+    cargo_command(args::Cmd, env::AbstractDict; dir = "", base = cargo()) -> Cmd
+
+The `cargo` RustToolChain.jl resolves, run with `args` under `env` in `dir`,
+keeping the toolchain's own variables (`toolchain_cargo_command`, #649). Every
+place RustCall runs Cargo under an environment of its choosing builds its
+command here. `base` is for tests.
+"""
+cargo_command(args::Cmd, env::AbstractDict; dir::AbstractString = "", base::Cmd = cargo()) =
+    toolchain_cargo_command(base, args, env; dir = dir)
+
+"""
     check_rustc_available() -> Bool
 
 Check if rustc is available using RustToolChain.jl.

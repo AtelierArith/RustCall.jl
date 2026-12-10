@@ -1498,8 +1498,7 @@ function _cargo_tree(manifest::AbstractString, locked::Bool;
     locked && push!(args, "--locked")
     CARGO_TREE_INVOCATIONS[] += 1
     return try
-        cmd = env === nothing ? `$(cargo()) $(args)` :
-              setenv(`$(cargo()) $(args)`, Dict{String, String}(env))
+        cmd = env === nothing ? `$(cargo()) $(args)` : cargo_command(`$(args)`, env)
         read(pipeline(cmd; stderr = devnull), String)
     catch
         ""

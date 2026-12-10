@@ -52,11 +52,47 @@ end
 # Cargo's view of the build
 # ---------------------------------------------------------------------------
 
+# The variables RustToolChain attaches to the artifact `cargo` it returns when
+# no system toolchain is on `PATH`: `RUSTC` naming the artifact compiler
+# (Unix), the rustup homes and toolchain of the one it installs (Windows).
+# Without them that Cargo finds no `rustc` and fails (#649). They say *which
+# toolchain*, as `artifact_compiler_identity` already names it.
+const TOOLCHAIN_CARGO_ENV_KEYS = Sys.iswindows() ?
+    ("RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN") : ("RUSTC",)
+
+"""
+    toolchain_cargo_command(cargo::Cmd, args::Cmd, env; dir = "") -> Cmd
+
+`cargo` (RustToolChain's command) run with `args` under `env` in `dir`.
+`setenv` replaces a command's whole environment, so setting `env` on a command
+built from `cargo()` dropped what RustToolChain attached to its artifact
+`cargo` (#649); here those variables — only `TOOLCHAIN_CARGO_ENV_KEYS`, the
+toolchain's values winning — are laid over `env`. Nothing else of the
+command's environment (a copy of `ENV` taken when `cargo()` ran) is kept:
+`env` is the environment the caller decided, a build's snapshot included
+(#481). Only the command carries them, never a key or a record. With a system
+`cargo`, which carries no environment, the result runs under `env` alone.
+"""
+function toolchain_cargo_command(cargo::Cmd, args::Cmd, env;
+                                 dir::AbstractString = "",
+                                 keys = TOOLCHAIN_CARGO_ENV_KEYS)
+    run_env = Dict{String, String}(String(k) => String(v) for (k, v) in env)
+    if cargo.env !== nothing
+        for entry in cargo.env
+            i = findfirst('=', entry)
+            (i === nothing || i == 1) && continue
+            name = entry[1:prevind(entry, i)]
+            name in keys && (run_env[String(name)] = String(entry[nextind(entry, i):end]))
+        end
+    end
+    return setenv(`$cargo $args`, run_env; dir = String(dir))
+end
+
 # Run `cargo <args>` in `dir` and return its stdout lines, or `nothing` when it
 # fails. stderr is discarded: a failure here makes the build non-canonical, it
 # does not fail the build.
 function _ei_cargo_lines(cargo::Cmd, args::Vector{String}, dir::AbstractString, env)
-    cmd = setenv(`$cargo $args`, env; dir = String(dir))
+    cmd = toolchain_cargo_command(cargo, `$args`, env; dir = dir)
     out = try
         read(pipeline(cmd; stderr = devnull), String)
     catch

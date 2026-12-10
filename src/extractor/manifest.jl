@@ -716,8 +716,8 @@ function _cargo_cfg_text(env::AbstractDict = ENV)
                 # otherwise reach only the probe.
                 probe_env = something(_cargo_panic_env(inline_cargo_policy(), env, true),
                                       env)
-                cmd = setenv(`$(cargo()) rustc -q --release --lib -- --print cfg`,
-                             Dict{String, String}(probe_env); dir = dir)
+                cmd = cargo_command(`rustc -q --release --lib -- --print cfg`, probe_env;
+                                    dir = dir)
                 out = read(cmd, String)
                 # Keep only cfg lines (`name` or `name="value"`).
                 join(filter(l -> occursin(r"^[A-Za-z_][A-Za-z0-9_]*(=\".*\")?$", l), split(out, '\n')), "\n") * "\n"
@@ -828,9 +828,9 @@ function _crate_build_cfg_text(crate_path::AbstractString; profile::AbstractStri
                 # cfg set is decided by the recorded build, not by whatever
                 # `ENV` holds at this moment (#474 review).
                 network = env === nothing ? _cargo_network_args() : _cargo_network_args(env)
-                probe_cmd = `$(cargo()) rustc -q $flag $network $features --lib -- --print cfg`
-                cmd = env === nothing ? setenv(probe_cmd; dir = path) :
-                      setenv(probe_cmd, Dict{String, String}(env); dir = path)
+                probe_args = `rustc -q $flag $network $features --lib -- --print cfg`
+                cmd = env === nothing ? Cmd(`$(cargo()) $probe_args`; dir = path) :
+                      cargo_command(probe_args, env; dir = path)
                 cmd = addenv(cmd, "CARGO_TARGET_DIR" => target)
                 _printed_cfg_lines(read(cmd, String))
             catch e

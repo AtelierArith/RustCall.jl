@@ -196,7 +196,7 @@ function ensure_cargo_lockfile!(project::CargoProject;
     run_env = Dict{String, String}(env === nothing ? ENV : env)
     args = ["generate-lockfile"]
     append!(args, _cargo_network_args(run_env))
-    cmd = setenv(`$(cargo()) $args`, run_env; dir = project.path)
+    cmd = cargo_command(`$args`, run_env; dir = project.path)
     stderr_io = IOBuffer()
     ok = try
         success(pipeline(cmd; stdout = devnull, stderr = stderr_io))
@@ -470,8 +470,6 @@ function build_cargo_project(project::CargoProject; release::Bool = true,
                              locked::Bool = false,
                              target_directory::AbstractString = joinpath(project.path, "target"),
                              working_directory::AbstractString = project.path)
-    cargo_cmd = cargo()
-
     # The panic strategy is pinned twice: in the generated manifest and here,
     # in the environment Cargo runs under (#244). The manifest key already
     # beats an inherited `CARGO_PROFILE_RELEASE_PANIC`, but a *dependency*
@@ -518,7 +516,7 @@ function build_cargo_project(project::CargoProject; release::Bool = true,
             # the inherited one so profile overrides and RUSTFLAGS match; the
             # pinned panic strategy and target directory are applied on top of
             # either.
-            cmd = setenv(`$cargo_cmd $build_args`, build_env; dir = String(working_directory))
+            cmd = cargo_command(`$build_args`, build_env; dir = String(working_directory))
             proc = run(pipeline(cmd, stdout=stdout_io, stderr=stderr_io), wait=false)
             wait(proc)
 
