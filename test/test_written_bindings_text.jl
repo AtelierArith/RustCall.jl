@@ -94,3 +94,23 @@ end
     @test !occursin("nothing", printed)
     @test Meta.parse(printed) isa Expr
 end
+
+@testset "the prelude is the block @rust_crate splices, printed (#647)" begin
+    info = RustCall.scan_crate(joinpath(_WB_FIXTURES, "sample_crate"))
+    code = RustCall.emit_crate_module_code(info, "/tmp/libwritten_prelude.so")
+    helpers = RustCall._emitted_source_statements(RustCall._crate_target_helpers_expr(info))
+    @test occursin(helpers, code)
+    # The header differs from the in-memory one only by its origin: the
+    # written `__init__` checks the build environment without naming one.
+    written_header = RustCall._crate_module_header_expr(:bindings_file;
+        lib_path = "/tmp/libwritten_prelude.so", build_record = :R, preload = String[], pin_library = false)
+    in_memory_header = RustCall._crate_module_header_expr(:rust_crate;
+        lib_path = "/tmp/libwritten_prelude.so", build_record = :R, preload = String[], pin_library = false)
+    w, m = string(written_header), string(in_memory_header)
+    @test !occursin("origin = :rust_crate", w)
+    @test occursin("origin = :rust_crate", m)
+    # Only `@rust_crate` always declares `_PRELOAD_LIBRARIES`; a written file
+    # does when it has something to preload.
+    @test !occursin("_PRELOAD_LIBRARIES", w)
+    @test occursin("_PRELOAD_LIBRARIES", m)
+end

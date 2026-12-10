@@ -111,37 +111,11 @@ function emit_crate_module(info::CrateInfo, lib_path::String;
     # `fn getfield`, `struct RustCall` — cannot capture it (#528). `Libdl` is
     # reached through RustCall, never imported by the caller's environment
     # (#339).
-    slice_symbols = _slice_arg_symbols(info)
-    slice_check = isempty(slice_symbols) ? nothing :
-        @_emitted(:(name in $slice_symbols && RustCall._require_slice_args_abi(handle, name)))
     module_body = @_emitted quote
-        # The bindings format this module was generated for, checked by the
-        # RustCall that loads it (#489). Both emitters declare it, so the
-        # check `__init__` repeats (`register_handle_mirror!`) finds it here too.
-        const _BINDINGS_FORMAT = RustCall.check_bindings_format($(BINDINGS_FORMAT_VERSION))
-
-        # The *durable* library — RustCall's cache copy, or Cargo's output —
-        # never the per-process generation copy, which is swept once the
-        # process that made it is gone. This module may be precompiled as part
-        # of a package (`@rust_crate` at top level, #339): its `__init__` then
-        # runs in a later session, which must still find this file.
-        const _LIB_PATH = $lib_path
-        # Every input of the build `_LIB_PATH` is — crate, registry name,
-        # profile, features, kind, build environment, Cargo configuration,
-        # toolchain — as one immutable record: the only thing a hot reload
-        # rebuilds from, so the image it publishes under `_LIB_NAME` has the
-        # `#[cfg]`s these wrappers were generated for (#461 review, #474).
-        const _BUILD_RECORD = $build_record
-        const _LIB_NAME = _BUILD_RECORD.lib_name
-        # Libraries the image imports by name that the loader would not find on
-        # its own — a PyO3 wrapper's `python3xy.dll` on Windows, where there is
-        # no rpath — opened before it (`PyO3LinkPlan.runtime_libraries`).
-        const _PRELOAD_LIBRARIES = $(Tuple(preload))
-        # Python's type registry and Python-owned handles retain callbacks into
-        # this image beyond one logical RustCall generation. A second owned
-        # loader reference keeps the private generation copy physically mapped
-        # for the process; logical calls still follow `_LIB_GEN` as usual.
-        const _PIN_LIBRARY = $pin_library
+        # The constants and `__init__` both emitters write, from one block
+        # (#647): format check, library path, build record, preload and pin
+        # settings, the generation view, and the load.
+        $(_crate_module_header_expr(:rust_crate; lib_path, build_record, preload, pin_library))
 
         # What makes a package that contains this module re-precompile, and so
         # rebuild the crate, when it should (#339). Outside precompilation
@@ -167,43 +141,103 @@ function emit_crate_module(info::CrateInfo, lib_path::String;
         # in `_BUILD_RECORD` and `__init__` says when they no longer match
         # (#339 review).
 
-        # Everything this module knows about the image it calls — handle,
-        # liveness flag and generation number — as **one immutable value**, in
-        # one STATE-owned cell exposed through an immutable view.
-        #
-        # It used to be two `Ref`s, written by the loader under `REGISTRY_LOCK`
-        # and read here under this module's own lock. Two unrelated locks over
-        # two cells is not a snapshot: a constructor could read the old handle,
-        # the reload could commit, and the constructor would then pair that
-        # handle with the *replacement's* liveness flag — so an object
-        # allocated by the retired image believed itself live after that image
-        # was closed, and its finalizer jumped through an unmapped destructor.
-        # One record, published by `_update_handle_mirrors!` in the same
-        # transaction that swaps the registry entry, makes every read of
-        # `_LIB_GEN[]` a consistent generation. The view takes STATE only to
-        # read that record; no lock is held while resolving or calling Rust.
-        const _LIB_GEN = RustCall.StateView(:crate_generation, @__MODULE__)
+        # The helpers every wrapper resolves its call target through, shared
+        # with the written file (#647).
+        $(_crate_target_helpers_expr(info))
 
+        $(_function_declarations_expr(tree))
+        $func_defs
+        $struct_defs
+        # One Julia submodule per Rust module: `bindings.a.run()` for
+        # `a::run` (#300). Each imports the helpers above from its parent.
+        $(submodules...)
+    end
+
+    # Return a clean module expression (not wrapped in a block)
+    # The module expression format is: Expr(:module, not_baremodule, name, body)
+    Expr(:module, true, mod_name, module_body)
+end
+
+"""
+    _crate_module_header_expr(origin; lib_path, build_record, preload, pin_library) -> Expr
+
+The first statements of a generated crate module, shared by both emitters
+(#647): the bindings-format check (#489), `_LIB_PATH`, the build record and
+`_LIB_NAME` (#474), `_PRELOAD_LIBRARIES` / `_PIN_LIBRARY`, the generation view
+`_LIB_GEN` (#277) and `__init__`, which checks the build environment and
+registers the mirror (`_crate_init_prologue`) before loading a private
+generation copy of the library (#309).
+
+`origin` is the emitter (`:rust_crate` splices the block, `:bindings_file`
+prints it). The two differ only where a written file must: `lib_path` may be an
+expression (`joinpath(@__DIR__, ...)`) and `build_record` the record's source
+spelling; and a written file declares `_PRELOAD_LIBRARIES` only when there is
+something to preload, so it makes no call an older RustCall of its format line
+lacks (#531).
+"""
+function _crate_module_header_expr(origin::Symbol; lib_path, build_record, preload::Vector{String},
+                                   pin_library::Bool)
+    declare_preload = origin === :rust_crate || !isempty(preload)
+    statements = Any[
+        @_emitted(:(const _BINDINGS_FORMAT = RustCall.check_bindings_format($(BINDINGS_FORMAT_VERSION)))),
+        @_emitted(:(const _LIB_PATH = $lib_path)),
+        @_emitted(:(const _BUILD_RECORD = $build_record)),
+        @_emitted(:(const _LIB_NAME = _BUILD_RECORD.lib_name)),
+    ]
+    declare_preload && push!(statements, @_emitted(:(const _PRELOAD_LIBRARIES = $(Tuple(preload)))))
+    push!(statements, @_emitted(:(const _PIN_LIBRARY = $pin_library)))
+    # Everything this module knows about the image it calls — handle, liveness
+    # flag and generation — as one immutable value in a STATE-owned cell,
+    # published by the loader in the transaction that swaps the registry entry
+    # (#277, #402).
+    push!(statements, @_emitted(:(const _LIB_GEN = RustCall.StateView(:crate_generation, @__MODULE__))))
+    load = declare_preload ?
+        @_emitted(:(RustCall.load_artifact!(RustCall.crate_direct_policy(), rustcall_process_image;
+                                            lib_name = _LIB_NAME, preload = _PRELOAD_LIBRARIES))) :
+        @_emitted(:(RustCall.load_artifact!(RustCall.crate_direct_policy(), rustcall_process_image;
+                                            lib_name = _LIB_NAME)))
+    # Register before loading, and do not assign afterwards: the
+    # `load_artifact!` transaction publishes the generation, and an assignment
+    # after it would overwrite a newer one a concurrent reload had published
+    # (#277). A private generation copy, never `_LIB_PATH` itself: an image
+    # mapped in place cannot be overwritten on Windows, so the next
+    # `cargo build` would fail (#255, #309); copied in `__init__`, which may run
+    # in a later session than the one that generated the module (#339).
+    push!(statements, @_emitted quote
         function __init__()
-            # Register *before* loading, and do not assign afterwards: the
-            # `load_artifact!` transaction is what publishes the generation. An
-            # assignment after it would overwrite a newer generation that a
-            # concurrent reload had already published, and calls through this
-            # module would go back to entering the retired image (#277).
-            $(_crate_init_prologue(:rust_crate)...)
-            # A private generation copy, never `_LIB_PATH` itself: that file is
-            # Cargo's output or the cache copy, and an image mapped in place
-            # cannot be overwritten on Windows — the next `cargo build` of the
-            # crate would fail (#255, #277, #309). Copied *here*, not when the
-            # module was generated, because `__init__` may run in a later
-            # session than the one that generated this module (#339).
+            $(_crate_init_prologue(origin)...)
             rustcall_process_image = RustCall.loadable_library_copy(_LIB_PATH)
             _PIN_LIBRARY && RustCall.preload_dependency!(RustCall.crate_direct_policy(),
                                                          rustcall_process_image)
-            RustCall.load_artifact!(RustCall.crate_direct_policy(), rustcall_process_image;
-                                    lib_name = _LIB_NAME, preload = _PRELOAD_LIBRARIES)
+            $load
         end
+    end)
+    return Expr(:block, statements...)
+end
 
+"""
+    _crate_target_helpers_expr(info::CrateInfo) -> Expr
+
+The helpers a generated crate module resolves every call target through —
+the per-handle symbol memo, `_required_symbol` with the crate's ABI checks,
+`_live_handle`, the snapshot shapes, `_call_target` and its siblings,
+`_struct_generation`, `_guard_panic` — as one block. `@rust_crate` splices it
+and `write_bindings_to_file` prints it, so the two cannot drift (#647).
+"""
+function _crate_target_helpers_expr(info::CrateInfo)
+    # Only the checks this crate needs: an absent one is no statement at all,
+    # not a `nothing`, which a written file would print as a bare name.
+    abi_checks = Expr[]
+    slice_symbols = _slice_arg_symbols(info)
+    isempty(slice_symbols) || push!(abi_checks,
+        @_emitted(:(name in $slice_symbols && RustCall._require_slice_args_abi(handle, name))))
+    optional_owner_symbols = _optional_owner_symbols(info)
+    isempty(optional_owner_symbols) || push!(abi_checks,
+        @_emitted(:(name in $optional_owner_symbols && RustCall._require_optional_owner_abi(handle, name))))
+    owned_return_symbols = _owned_return_symbols(info)
+    isempty(owned_return_symbols) || push!(abi_checks,
+        @_emitted(:(name in $owned_return_symbols && RustCall._require_owned_return_abi(handle, name))))
+    return @_emitted quote
         # Resolved symbols, memoized per **handle**: a reload swaps the image
         # under the same module, and a pointer resolved against the old one
         # would be a call into code that is no longer there. Negative answers
@@ -225,11 +259,7 @@ function emit_crate_module(info::CrateInfo, lib_path::String;
         end
 
         function _required_symbol(handle::Ptr{Cvoid}, name::String)::Ptr{Cvoid}
-            $slice_check
-            $(isempty(_optional_owner_symbols(info)) ? nothing :
-                @_emitted(:(name in $(_optional_owner_symbols(info)) && RustCall._require_optional_owner_abi(handle, name))))
-            $(isempty(_owned_return_symbols(info)) ? nothing :
-                @_emitted(:(name in $(_owned_return_symbols(info)) && RustCall._require_owned_return_abi(handle, name))))
+            $(abi_checks...)
             ptr = _symbol(handle, name)
             ptr == C_NULL && error("The Rust library '" * _LIB_NAME *
                                    "' does not export '" * name * "'.")
@@ -407,18 +437,7 @@ function emit_crate_module(info::CrateInfo, lib_path::String;
         # guard raises, the buffer is released through `free_ptr` (#460).
         _guard_panic(value, channel::Ptr{Cvoid}, name::String, free_ptr::Ptr{Cvoid}) =
             RustCall.guard_rust_panic_ptr(value, channel, name, free_ptr)
-
-        $(_function_declarations_expr(tree))
-        $func_defs
-        $struct_defs
-        # One Julia submodule per Rust module: `bindings.a.run()` for
-        # `a::run` (#300). Each imports the helpers above from its parent.
-        $(submodules...)
     end
-
-    # Return a clean module expression (not wrapped in a block)
-    # The module expression format is: Expr(:module, not_baremodule, name, body)
-    Expr(:module, true, mod_name, module_body)
 end
 
 function _function_wrappers_expr(functions)
