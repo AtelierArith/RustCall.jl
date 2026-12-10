@@ -14,6 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   9.0 ns to 7.0 ns against a 4 ns raw `ccall`. Wrappers taking `&str` or a
   slice already inlined it and are unchanged.
 
+### Fixed
+- `// cargo-deps:` accepts hyphenated crate names (`num-traits="0.2"`, and the
+  `{...}` form); they were dropped with a warning. Every `// cargo-deps:` line
+  and every `//! ```cargo` block is parsed, matching what is stripped from the
+  source; dependencies on a later line or block were lost.
+- Resolving a `// cargo-deps:` lockfile takes `--offline` from the build's
+  environment snapshot rather than the live `ENV`.
+- `cleanup_old_cache` compares file ages in UTC (it compared local time with
+  UTC), returns the number of entries removed, and also ages Cargo-built
+  libraries and their `.cfg` sidecars; the lockfile store is left alone
+  ([#643](https://github.com/AtelierArith/RustCall.jl/issues/643)).
+
 ## [0.10.7] - 2026-11-29
 
 ### Improved

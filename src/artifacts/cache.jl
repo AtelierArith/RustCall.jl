@@ -925,10 +925,26 @@ function list_cached_libraries()
     return cached_keys
 end
 
+# Remove one aged cache file; `false` when it could not be removed (on Windows a
+# library this session has mapped cannot be deleted, which is not an error here).
+function _remove_aged_cache_file(path::AbstractString)
+    try
+        rm(path; force = true)
+        return true
+    catch e
+        e isa Base.IOError || rethrow()
+        @debug "Could not remove an aged cache file" path exception = e
+        return false
+    end
+end
+
 """
     cleanup_old_cache(max_age_days::Int = 30)
 
-Remove cache entries older than max_age_days.
+Remove cache entries older than max_age_days: libraries built by `rustc` and
+their checksums, Cargo-built libraries and their `.cfg` sidecars, per-crate
+Cargo target directories, and metadata. The `lockfiles` store
+(`CACHE_INPUT_DIRS`) holds inputs of a build and is never aged away.
 
 # Arguments
 - `max_age_days::Int`: Maximum age in days (default: 30)
@@ -953,32 +969,49 @@ function cleanup_old_cache(max_age_days::Int = 30)
 
     cache_dir = get_cache_dir()
     if !isdir(cache_dir)
-        return nothing
+        return 0
     end
 
-    cutoff_time = now() - Day(max_age_days)
+    # Ages are compared as raw POSIX times: `mtime` is seconds since the epoch,
+    # and so is `time()`. A `now()` cutoff is local time while
+    # `unix2datetime(mtime)` is UTC, which aged entries early or late by the
+    # UTC offset (#643).
+    cutoff_time = time() - max_age_days * 86400.0
     removed_count = 0
 
+    # Files directly in the cache directory: the rustc-built libraries and
+    # their checksums. Subdirectories are not entered here — `lockfiles/`
+    # (`CACHE_INPUT_DIRS`) holds inputs of a build, never aged away.
     for file in readdir(cache_dir)
         file_path = joinpath(cache_dir, file)
-        if isfile(file_path)
-            file_mtime = Dates.unix2datetime(Base.Filesystem.mtime(file_path))
-            if file_mtime < cutoff_time
-                rm(file_path, force=true)
-                removed_count += 1
-            end
+        if isfile(file_path) && Base.Filesystem.mtime(file_path) < cutoff_time
+            _remove_aged_cache_file(file_path) && (removed_count += 1)
+        end
+    end
+
+    cargo_dir = get_cargo_cache_dir()
+
+    # Cargo-built libraries `cargo/<key><ext>` and their `--print cfg`
+    # sidecars `cargo/<key>.cfg` (`save_cargo_cached_library`,
+    # `save_cargo_cached_cfg`), #643. Nothing else in `cargo/` is touched.
+    lib_ext = get_library_extension()
+    for file in readdir(cargo_dir)
+        endswith(file, lib_ext) || endswith(file, ".cfg") || continue
+        file_path = joinpath(cargo_dir, file)
+        if isfile(file_path) && Base.Filesystem.mtime(file_path) < cutoff_time
+            _remove_aged_cache_file(file_path) && (removed_count += 1)
         end
     end
 
     # Per-crate Cargo target directories, aged by the stamp RustCall writes
     # whenever it builds or probes there (#447 review). A directory without a
     # stamp is aged by its own mtime.
-    targets_dir = joinpath(get_cargo_cache_dir(), "targets")
+    targets_dir = joinpath(cargo_dir, "targets")
     if isdir(targets_dir)
         for entry in readdir(targets_dir; join = true)
             isdir(entry) || continue
             stamp = joinpath(entry, TARGET_LAST_USED_STAMP)
-            last_used = Dates.unix2datetime(Base.Filesystem.mtime(isfile(stamp) ? stamp : entry))
+            last_used = Base.Filesystem.mtime(isfile(stamp) ? stamp : entry)
             last_used < cutoff_time || continue
             try
                 rm(entry; recursive = true, force = true)
@@ -995,11 +1028,8 @@ function cleanup_old_cache(max_age_days::Int = 30)
     if isdir(metadata_dir)
         for file in readdir(metadata_dir)
             file_path = joinpath(metadata_dir, file)
-            if isfile(file_path)
-                file_mtime = Dates.unix2datetime(Base.Filesystem.mtime(file_path))
-                if file_mtime < cutoff_time
-                    rm(file_path, force=true)
-                end
+            if isfile(file_path) && Base.Filesystem.mtime(file_path) < cutoff_time
+                _remove_aged_cache_file(file_path)
             end
         end
     end
