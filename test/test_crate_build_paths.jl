@@ -465,7 +465,7 @@ include("crate_build_paths_package_relative.jl")
                 end
                 @test uncached() == before
                 code = read(out, String)
-                @test occursin("joinpath(@__DIR__, ", code)
+                @test occursin("joinpath(@__DIR__(), ", code)
                 @test length(readdir(joinpath(dir, "pkg", "lib"))) == 1
             end
         end

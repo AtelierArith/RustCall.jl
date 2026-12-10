@@ -105,7 +105,7 @@
         # The module's state is ONE immutable record — handle, liveness flag
         # and generation published together — read once per call. Two `Ref`s
         # written under two different locks were not a snapshot (#277).
-        @test occursin("const _LIB_GEN = rustcall′RustCall.StateView(:crate_generation, @__MODULE__)", code)
+        @test occursin("const _LIB_GEN = rustcall′RustCall.StateView(:crate_generation, @__MODULE__())", code)
         @test !occursin("const _LIB_HANDLE", code)
         @test !occursin("const _LIB_ALIVE", code)
         # ...and `__init__` does not assign it after loading: the
@@ -122,7 +122,7 @@
 
         # Test with relative path
         code_rel = RustCall.emit_crate_module_code(info, "lib/libtest.so", use_relative_path=true)
-        @test occursin("const _LIB_PATH = rustcall′Base.joinpath(@__DIR__, \"lib/libtest.so\")", code_rel)
+        @test occursin("const _LIB_PATH = rustcall′Base.joinpath(@__DIR__(), \"lib/libtest.so\")", code_rel)
 
         # Test with custom module name
         code_named = RustCall.emit_crate_module_code(info, "/tmp/lib.so", module_name="CustomModule")

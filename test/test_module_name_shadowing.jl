@@ -670,7 +670,7 @@ end
             relative = joinpath(dir, "relative", "bindings.jl")
             RustCall.write_bindings_to_file(crate, relative; output_module_name = "MnsShadowRelative528",
                                             relative_lib_path = "lib")
-            @test occursin("const _LIB_PATH = rustcall′Base.joinpath(@__DIR__, ", read(relative, String))
+            @test occursin("const _LIB_PATH = rustcall′Base.joinpath(@__DIR__(), ", read(relative, String))
             rel = Core.eval(Main, :(include($relative)))
             Base.invokelatest(check, rel)
             RustCall.unload_library(Base.invokelatest(getproperty, rel, :_LIB_NAME))
