@@ -86,6 +86,25 @@ function _generic_cargo_identity(context::GenericCargoContext)
            "cargo-package" => context.package_name])
 end
 
+# The registered source of a generic: its context (the rest of the `rust"""`
+# block) followed by the generic item itself. One spelling for the identity,
+# the specialization and the batch (#648).
+_generic_full_source(info) =
+    isempty(info.context) ? info.code : info.context * "\n" * info.code
+
+# The exported name of one instantiation: the item, the readable type suffix in
+# *declaration* order (`type_params` as `ArtifactId` records it: Julia type
+# name pairs), and a short id of `key`, so that a permuted instantiation with the
+# same type set cannot claim the same symbol (`pair<i32,i64>` and
+# `pair<i64,i32>` both read `pair_i32_i64`, #247). A batch member must get
+# exactly the name `monomorphize_function` gives it alone, which is why there is
+# one spelling (#648). A struct group passes the group's params and key for
+# every member.
+function _specialized_name(name::AbstractString, type_params, key::AbstractString)
+    suffix = join([_rust_type_suffix(t) for (_, t) in type_params], "_")
+    return "$(name)_$(suffix)_$(artifact_short_id(key, 8))" # short-id: label
+end
+
 function _compile_generic_source(source::String, compiler::RustCompiler, context)
     context === nothing && return compile_rust_to_shared_lib(wrap_rust_code(source); compiler)
     _generic_cargo_identity(context) # Recheck immediately before building.
@@ -591,8 +610,7 @@ parameter.
 function _monomorphization_id(generic_info, func_name::AbstractString, type_params, compiler)
     return ArtifactId(;
         kind = "monomorphization",
-        source = isempty(generic_info.context) ? generic_info.code :
-                 generic_info.context * "\n" * generic_info.code,
+        source = _generic_full_source(generic_info),
         type_params = artifact_type_params(generic_info.type_params, type_params),
         target_triple = compiler.target_triple,
         codegen = artifact_codegen_options(compiler),
@@ -878,6 +896,124 @@ function _batch_copy_is_current(batch_key::Union{Nothing, String}, lib_path::Str
     return get(_BATCH_LIBRARY_COPIES, batch_key, nothing) == lib_path
 end
 
+# The guards every generic publication passes, in order, for the function path
+# and the struct-group path alike (#648). `true` when the instantiation may be
+# published against `artifact`; otherwise what the publishing transaction
+# returns: `nothing` — the image was released between the load and here, so
+# do not cache a pointer into an image the registry has let go of — or
+# `:revived`, which the caller answers with `_retire_revived_generic!` after
+# the transaction. Caller holds REGISTRY_LOCK; this does no FFI.
+function _generic_publication_guard(artifact::LoadedArtifact, lib_name::String,
+                                    batch_key::Union{Nothing, String}, lib_path::String)
+    _image_is_current(lib_name, artifact.handle, artifact.generation) || return nothing
+    # A batch copy taken before a release and opened after it revives the
+    # released image; that is not the fresh image the release promised, so it
+    # is not published either.
+    _batch_copy_is_current(batch_key, lib_path) || return :revived
+    # The other order of that race: a batch member that *lost* the
+    # `:insert_only` load was handed whatever image the name had, and that may
+    # be the image a stale reader revived from an older copy and has not
+    # retired again yet. The memo is current and so is the image, yet it was not
+    # opened from the copy the memo names — not published either; the retry
+    # finds a fresh image (#397 review).
+    _opened_from_current_copy(batch_key, artifact, lib_name, lib_path) || return :revived
+    return true
+end
+
+# After a publication refused as `:revived`, outside REGISTRY_LOCK: if this
+# task is the one that registered the retired image again, retire it again —
+# nothing was published against it — so the retry does not lose the
+# `:insert_only` race to it and opens a fresh copy instead. Conditional on
+# having installed it and on the generation this load produced: a task that
+# merely *lost* the race to a fresh incumbent another caller had already
+# registered under the name must leave that incumbent alone (#397 review).
+# Returns `nothing`, the caller's "retry".
+function _retire_revived_generic!(artifact::LoadedArtifact, lib_name::String)
+    artifact.installed &&
+        unload_artifact!(generics_policy(), lib_name;
+                         expect_generation = artifact.generation)
+    return nothing
+end
+
+"""
+    _specialized_function_info(sp, artifact, lib_name, lib_path, type_params;
+                               missing_symbol_suffix = "", skip_unsupported_return = false)
+
+The `FunctionInfo` of one specialized wrapper `sp`, resolved on the image
+`artifact` was loaded as — one helper for the function path and the
+struct-group path (#648). Runs outside REGISTRY_LOCK.
+
+It is a *snapshot*: it is cached and used long after this lookup, so
+everything the call needs — pointer, owned-string release function, return
+type and panic channel — is resolved here, against the handle the pointer came
+from. Looking the channel up later by library name could find no library (an
+unload between the cache hit and the call) and answer `C_NULL`, while the
+pointer still enters the mapped retired image; a panic would then be read as a
+successful zero (#244, #277).
+
+`missing_symbol_suffix` ends the error for a missing wrapper symbol: the
+function path passes `"."` and the specialized source; the group path passes
+nothing, so its message is unchanged (#648).
+`skip_unsupported_return = true` returns `nothing` instead of raising when the
+concrete return type is outside the FFI contract — the group path's rule for a
+member other than the requested one.
+"""
+function _specialized_function_info(sp, artifact::LoadedArtifact,
+                                    lib_name::String, lib_path::String, type_params;
+                                    missing_symbol_suffix::AbstractString = "",
+                                    skip_unsupported_return::Bool = false)
+    func_ptr = Libdl.dlsym(artifact.handle, sp.symbol; throw_error = false)
+    (func_ptr === nothing || func_ptr == C_NULL) &&
+        error("Function '$(sp.symbol)' not found in library '$lib_path'" * missing_symbol_suffix)
+
+    # Return and argument types come from the manifest of the specialized
+    # function, never from scanning the generated source.
+    arg_types = Type[_specialized_arg_type(t, type_params, abi)
+                     for (t, abi) in zip(sp.arg_types, sp.arg_abis)]
+
+    # Fixed `String` / `&str` parameters and returns use the string ABI
+    # (#242): the specialized wrapper takes `(ptr, len)` pairs and returns
+    # an owned buffer (released through `<name>_free_rust_string`) or a
+    # borrowed view; see `_call_monomorphized`. A lowered string return is
+    # decided here, *before* the plain return type is resolved: the buffer
+    # is not a single C slot and asking the contract for one would fail
+    # closed on a return the wrapper handles perfectly well.
+    string_return = :none
+    free_ptr = C_NULL
+    if sp.has_owned_string_helper
+        string_return = :owned
+        # The string helpers hang off the instantiation's FFI name — its
+        # own name, qualified by the module the generic lives in (#279, #300).
+        free_name = ffi_free_symbol(sp.ffi_name)
+        free_ptr = Libdl.dlsym(artifact.handle, free_name; throw_error = false)
+        (free_ptr === nothing || free_ptr == C_NULL) &&
+            error("Function '$free_name' not found in library '$lib_path'")
+    elseif sp.has_borrowed_string_helper
+        string_return = :borrowed
+    end
+
+    # A fixed type the contract does not cover goes through `FFI_STRICT[]` like
+    # every other return site.
+    ret_type = if string_return === :none
+        try
+            _specialized_return_type(sp.return_type,
+                                     ffi_signature_context(sp.name, sp.arg_types,
+                                                           sp.return_type))
+        catch
+            skip_unsupported_return || rethrow()
+            return nothing
+        end
+    else
+        String
+    end
+
+    channel = Libdl.dlsym(artifact.handle, ffi_panic_symbol(sp.symbol); throw_error = false)
+    channel = (channel === nothing) ? C_NULL : channel
+    return FunctionInfo(sp.symbol, lib_name, ret_type, arg_types, func_ptr,
+                        sp.arg_abis, string_return, free_ptr,
+                        channel, artifact.handle, artifact.generation)
+end
+
 # One attempt at `monomorphize_function`; `nothing` means the image resolved
 # against was released before it could be published, and the caller retries.
 # `restored_override` is a test seam: the result of `_restore_generic_artifact`
@@ -912,12 +1048,8 @@ function _monomorphize_function_once(func_name::String, type_params::Dict{Symbol
 
         isempty(generic_info.blocked) || throw(RustError(generic_info.blocked))
 
-        # A human-readable name for the instantiation, built from the type
-        # parameters in *declaration* order, plus a short id so that a permuted
-        # instantiation with the same type set cannot claim the same symbol
-        # (`pair<i32,i64>` and `pair<i64,i32>` both read `pair_i32_i64`, #247).
-        type_suffix = join([_rust_type_suffix(t) for (_, t) in id.type_params], "_")
-        specialized_name = "$(func_name)_$(type_suffix)_$(artifact_short_id(cache_key, 8))" # short-id: label
+        # A human-readable name for the instantiation (`_specialized_name`).
+        specialized_name = _specialized_name(func_name, id.type_params, cache_key)
 
         # An instantiation an earlier session already built is reused whole
         # (#254): the record beside the cached library carries everything the
@@ -932,8 +1064,7 @@ function _monomorphize_function_once(func_name::String, type_params::Dict{Symbol
             # `#[no_mangle] extern "C"`.
             bindings = _monomorphization_bindings(generic_info.type_params, type_params,
                                                   generic_info.path)
-            full_source = isempty(generic_info.context) ? generic_info.code :
-                          generic_info.context * "\n" * generic_info.code
+            full_source = _generic_full_source(generic_info)
             specialized = specialize_generic(full_source, generic_info.path, bindings,
                                              specialized_name)
             lib_path = _compile_generic_source(specialized.source, compiler, generic_info.cargo)
@@ -968,102 +1099,23 @@ function _monomorphize_function_once(func_name::String, type_params::Dict{Symbol
                                   snapshot_env = generic_info.cargo === nothing ? nothing :
                                                  _cargo_build_env(generic_info.cargo.env))
 
-        func_ptr = Libdl.dlsym(artifact.handle, specialized_symbol; throw_error=false)
-        if func_ptr === nothing || func_ptr == C_NULL
-            # A restored artifact has no source to show: it was not generated
-            # in this session, which is the point of restoring it (#254).
-            detail = isempty(specialized.source) ? "" :
-                     "\n\nSpecialized code was:\n$(specialized.source)"
-            error("Function '$(specialized_symbol)' not found in library '$lib_path'." * detail)
-        end
-
-        # Return and argument types come from the manifest of the specialized
-        # function, never from scanning the generated source.
-        arg_types = Type[_specialized_arg_type(t, type_params, abi)
-                         for (t, abi) in zip(specialized.arg_types, specialized.arg_abis)]
-
-        # Fixed `String` / `&str` parameters and returns use the string ABI
-        # (#242): the specialized wrapper takes `(ptr, len)` pairs and returns
-        # an owned buffer (released through `<name>_free_rust_string`) or a
-        # borrowed view; see `_call_monomorphized`. A lowered string return is
-        # decided here, *before* the plain return type is resolved: the buffer
-        # is not a single C slot and asking the contract for one would fail
-        # closed on a return the wrapper handles perfectly well.
-        string_return = :none
-        free_ptr = C_NULL
-        if specialized.has_owned_string_helper
-            string_return = :owned
-            # The string helpers hang off the instantiation's FFI name — its
-            # own name, qualified by the module the generic lives in (#279, #300).
-            free_name = ffi_free_symbol(specialized.ffi_name)
-            free_ptr = Libdl.dlsym(artifact.handle, free_name; throw_error=false)
-            if free_ptr === nothing || free_ptr == C_NULL
-                error("Function '$free_name' not found in library '$lib_path'")
-            end
-        elseif specialized.has_borrowed_string_helper
-            string_return = :borrowed
-        end
-
-        # Return type from the manifest of the specialized function, never from
-        # scanning the generated source. A fixed type the contract does not
-        # cover goes through `FFI_STRICT[]` like every other return site.
-        ret_type = if string_return === :none
-            _specialized_return_type(specialized.return_type,
-                                     ffi_signature_context(specialized.name,
-                                                           specialized.arg_types,
-                                                           specialized.return_type))
-        else
-            String
-        end
-
-        # Create FunctionInfo. It is a *snapshot*: it is cached and used long
-        # after this lookup, so everything the call needs — the panic channel
-        # included — is resolved here, against the handle the pointer came
-        # from. Looking the channel up later by library name could find no
-        # library (an unload between the cache hit and the call) and answer
-        # `C_NULL`, while `func_ptr` still enters the mapped retired image; a
-        # panic would then be read as a successful zero (#244, #277).
-        channel = Libdl.dlsym(artifact.handle, ffi_panic_symbol(specialized_symbol);
-                              throw_error = false)
-        channel = (channel === nothing) ? C_NULL : channel
-        info = FunctionInfo(specialized_symbol, lib_name, ret_type, arg_types, func_ptr,
-                            specialized.arg_abis, string_return, free_ptr,
-                            channel, artifact.handle, artifact.generation)
+        # A restored artifact has no source to show: it was not generated in
+        # this session, which is the point of restoring it (#254).
+        detail = isempty(specialized.source) ? "" :
+                 "\n\nSpecialized code was:\n$(specialized.source)"
+        info = _specialized_function_info(specialized, artifact, lib_name, lib_path, type_params;
+                                          missing_symbol_suffix = "." * detail)
 
         # Cache the monomorphized function, and remember whose it is (#397).
         owner_binding = _owner_binding(registered, type_params)
         published = lock(REGISTRY_LOCK) do
-            # Released while this task was between the load and here: do not
-            # cache a pointer into an image the registry has let go of.
-            _image_is_current(lib_name, artifact.handle, artifact.generation) || return nothing
-            # A batch copy taken before a release and opened after it revives
-            # the released image; that is not the fresh image the release
-            # promised, so it is not published either.
-            _batch_copy_is_current(batch_key, lib_path) || return :revived
-            # The other order of that race: a batch member that *lost* the
-            # `:insert_only` load was handed whatever image the name had, and
-            # that may be the image a stale reader revived from an older copy
-            # and has not retired again yet. The memo is current and so is the
-            # image, yet it was not opened from the copy the memo names — not
-            # published either; the retry finds a fresh image (#397 review).
-            _opened_from_current_copy(batch_key, artifact, lib_name, lib_path) || return :revived
+            guard = _generic_publication_guard(artifact, lib_name, batch_key, lib_path)
+            guard === true || return guard
             MONOMORPHIZATION_OWNERS[cache_key] = MonomorphizationOwner(func_name, owner_binding)
             GENERIC_IMAGE_PATHS[lib_name] = lib_path
             get!(MONOMORPHIZED_FUNCTIONS, cache_key, info)
         end
-        if published === :revived
-            # If this task is the one that registered the retired image again,
-            # retire it again — nothing was published against it — so the
-            # retry does not lose the `:insert_only` race to it and opens a
-            # fresh copy instead. Conditional on having installed it and on
-            # the generation this load produced: a task that merely *lost* the
-            # race to a fresh incumbent another caller had already registered
-            # under the name must leave that incumbent alone (#397 review).
-            artifact.installed &&
-                unload_artifact!(generics_policy(), lib_name;
-                                 expect_generation = artifact.generation)
-            return nothing
-        end
+        published === :revived && return _retire_revived_generic!(artifact, lib_name)
         return published
     end
 end
@@ -1125,8 +1177,7 @@ function _instantiate_generic_struct_group(group::Symbol, members::Vector{Generi
         compiler = something(first_info.compiler, get_default_compiler())
         group_id = ArtifactId(;
             kind = "generic_struct",
-            source = isempty(first_info.context) ? first_info.code :
-                     first_info.context * "\n" * first_info.code,
+            source = _generic_full_source(first_info),
             type_params = artifact_type_params(first_info.type_params, params_for(first_info)),
             target_triple = compiler.target_triple,
             codegen = artifact_codegen_options(compiler),
@@ -1153,7 +1204,6 @@ function _instantiate_generic_struct_group(group::Symbol, members::Vector{Generi
         # with the compiler's own diagnostics, exactly as before.
         restored = _restore_generic_artifact(group_key, func_name)
         if restored === nothing
-            type_suffix = join([_rust_type_suffix(t) for (_, t) in group_id.type_params], "_")
             # The group is `generic_struct:<qualified struct name>`: name the
             # struct itself in a specialization error, not whichever member of
             # the group happened to be built first (#595).
@@ -1165,10 +1215,10 @@ function _instantiate_generic_struct_group(group::Symbol, members::Vector{Generi
                 bindings = _monomorphization_bindings(info.type_params, member_params,
                                                       item_label)
                 push!(specs, (fn = info.path, bindings = bindings,
-                              new_name = "$(info.name)_$(type_suffix)_$(artifact_short_id(group_key, 8))")) # short-id: label
+                              new_name = _specialized_name(info.name, group_id.type_params,
+                                                           group_key)))
             end
-            full_source = isempty(first_info.context) ? first_info.code :
-                          first_info.context * "\n" * first_info.code
+            full_source = _generic_full_source(first_info)
             specialized = specialize_generic_group(full_source, specs)
             if !_generic_group_typechecks(specialized.source, compiler, first_info.cargo)
                 # Rust decides applicability. A concrete type can satisfy the
@@ -1216,58 +1266,28 @@ function _instantiate_generic_struct_group(group::Symbol, members::Vector{Generi
         compiled = Dict{String, FunctionInfo}()
         named_members = Dict{String, FunctionInfo}()
         for (info, sp) in zip(members, specialized_functions)
-            func_ptr = Libdl.dlsym(artifact.handle, sp.symbol; throw_error = false)
-            (func_ptr === nothing || func_ptr == C_NULL) &&
-                error("Function '$(sp.symbol)' not found in library '$lib_path'")
-            arg_types = Type[_specialized_arg_type(t, params_for(info), abi)
-                             for (t, abi) in zip(sp.arg_types, sp.arg_abis)]
-            string_return = :none
-            free_ptr = C_NULL
-            if sp.has_owned_string_helper
-                string_return = :owned
-                free_ptr = Libdl.dlsym(artifact.handle, ffi_free_symbol(sp.ffi_name);
-                                       throw_error = false)
-                (free_ptr === nothing || free_ptr == C_NULL) &&
-                    error("Function '$(ffi_free_symbol(sp.ffi_name))' not found in library '$lib_path'")
-            elseif sp.has_borrowed_string_helper
-                string_return = :borrowed
-            end
-            ret_type = if string_return === :none
-                try
-                    _specialized_return_type(sp.return_type,
-                                             ffi_signature_context(sp.name, sp.arg_types,
-                                                                   sp.return_type))
-                catch
-                    # A group can contain a method whose concrete return is
-                    # outside the FFI contract even when the constructor being
-                    # requested is valid. Leave that member uncached so a
-                    # later call reports the same contract error at its own
-                    # call site instead of failing construction of the object.
-                    info.name == func_name && rethrow()
-                    continue
-                end
-            else
-                String
-            end
-            channel = Libdl.dlsym(artifact.handle, ffi_panic_symbol(sp.symbol);
-                                  throw_error = false)
-            channel = (channel === nothing) ? C_NULL : channel
-            compiled[member_keys[info.name]] =
-                FunctionInfo(sp.symbol, lib_name, ret_type, arg_types, func_ptr,
-                             sp.arg_abis, string_return, free_ptr, channel,
-                             artifact.handle, artifact.generation)
-            named_members[info.name] = compiled[member_keys[info.name]]
+            # A group can contain a method whose concrete return is outside the
+            # FFI contract even when the constructor being requested is valid.
+            # Leave that member uncached so a later call reports the same
+            # contract error at its own call site instead of failing
+            # construction of the object; the requested member raises it here.
+            member_info = _specialized_function_info(sp, artifact, lib_name, lib_path,
+                                                     params_for(info);
+                                                     skip_unsupported_return = info.name != func_name)
+            member_info === nothing && continue
+            compiled[member_keys[info.name]] = member_info
+            named_members[info.name] = member_info
         end
         published = lock(REGISTRY_LOCK) do
             cached = get(MONOMORPHIZED_FUNCTIONS, member_keys[func_name], nothing)
             cached === nothing || return cached
-            # Same guards as the function path: an image released between the
-            # load and this publication is not cached, nor a batch copy the
-            # memo no longer names, nor an incumbent opened from a copy other
-            # than the one it names (#397 review).
-            _image_is_current(lib_name, artifact.handle, artifact.generation) || return nothing
-            _batch_copy_is_current(batch_key, lib_path) || return :revived
-            _opened_from_current_copy(batch_key, artifact, lib_name, lib_path) || return :revived
+            # The function path's guards, after the cache check above: an
+            # image released between the load and this publication is not
+            # cached, nor a batch copy the memo no longer names, nor an
+            # incumbent opened from a copy other than the one it names (#397
+            # review).
+            guard = _generic_publication_guard(artifact, lib_name, batch_key, lib_path)
+            guard === true || return guard
             for (key, info) in compiled
                 MONOMORPHIZED_FUNCTIONS[key] = info
             end
@@ -1287,15 +1307,7 @@ function _instantiate_generic_struct_group(group::Symbol, members::Vector{Generi
             GENERIC_STRUCT_ARTIFACTS[(lib_name, artifact.alive)] = named_members
             MONOMORPHIZED_FUNCTIONS[member_keys[func_name]]
         end
-        if published === :revived
-            # As on the function path: retire what this task revived — and
-            # only that; a loser installed nothing — so the retry opens a
-            # fresh copy (#397 review).
-            artifact.installed &&
-                unload_artifact!(generics_policy(), lib_name;
-                                 expect_generation = artifact.generation)
-            return nothing
-        end
+        published === :revived && return _retire_revived_generic!(artifact, lib_name)
         return published
     end
 end
@@ -1689,18 +1701,16 @@ function _batch_monomorphize(generic_info, func_name::String,
     # whatever order the caller listed them in.
     sort!(todo; by = entry -> entry.key)
 
-    full_source = isempty(generic_info.context) ? generic_info.code :
-                  generic_info.context * "\n" * generic_info.code
+    full_source = _generic_full_source(generic_info)
     specs = NamedTuple[]
     for entry in todo
         # Exactly the name and bindings `monomorphize_function` would produce
         # for this instantiation on its own: `id.type_params` carries the Julia
         # type names (the readable suffix), the bindings the Rust spellings.
-        suffix = join([_rust_type_suffix(t) for (_, t) in entry.id.type_params], "_")
         push!(specs, (fn = generic_info.path,
                       bindings = _monomorphization_bindings(generic_info.type_params,
                                                             entry.params, generic_info.path),
-                      new_name = "$(func_name)_$(suffix)_$(artifact_short_id(entry.key, 8))")) # short-id: label
+                      new_name = _specialized_name(func_name, entry.id.type_params, entry.key)))
     end
     specialized = specialize_generic_group(full_source, specs)
     built = try

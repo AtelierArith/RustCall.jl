@@ -300,6 +300,41 @@ end
     finalize(object)
 end
 
+# The group path resolves every member through `_specialized_function_info`
+# (#648) with `skip_unsupported_return` set for the members not asked for: a
+# method whose concrete return the FFI contract rejects is left uncached and
+# does not fail construction, and raises when it is the one requested.
+@testset "a group member outside the FFI contract is skipped unless requested (#648)" begin
+    rust"""
+    #[julia]
+    pub struct SkipRet648<T> { value: T }
+    impl<T: Copy> SkipRet648<T> {
+        pub fn new(value: T) -> Self { Self { value } }
+        pub fn value_of(&self) -> T { self.value }
+        pub fn many(&self) -> Vec<T> { vec![self.value] }
+    }
+    """
+    previous = RustCall.FFI_STRICT[]
+    try
+        RustCall.FFI_STRICT[] = :error
+        object = SkipRet648{Int32}(Int32(7))
+        @test Base.invokelatest(value_of, object) == 7
+        params = Dict(:T => Int32)
+        @test RustCall.get_monomorphized_function("SkipRet648_many", params) === nothing
+        err = try
+            RustCall.monomorphize_function("SkipRet648_many", params)
+            nothing
+        catch e
+            e
+        end
+        @test err isa RustCall.RustError
+        @test occursin("FFI contract", sprint(showerror, err))
+        finalize(object)
+    finally
+        RustCall.FFI_STRICT[] = previous
+    end
+end
+
 @testset "Generic Struct Test" begin
     if !RustCall.check_rustc_available()
         @test_skip "rustc not found, skipping generic struct tests"

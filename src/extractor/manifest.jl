@@ -1146,20 +1146,25 @@ function specialize_generic(source::String, fn_name::String,
         push!(args, src)
         out = _run_extractor(args)
         manifest = _parse_manifest(read(manifest_path, String))
-        fn = only(manifest["functions"])
-        args = get(fn, "args", Any[])
-        SpecializedFunction(
-            out,
-            String(fn["name"]),
-            _mstr(fn, "symbol"),
-            String[String(a["rust_type"]) for a in args],
-            String(fn["return_type"]),
-            String[_mstr(a, "abi") for a in args],
-            _mbool(fn, "has_owned_string_helper"),
-            _mbool(fn, "has_borrowed_string_helper"),
-            _ffi_name_of(fn),
-        )
+        _specialized_function(out, only(manifest["functions"]))
     end
+end
+
+# One `SpecializedFunction` from a `specialize` / `specialize-many` manifest
+# entry, with `out` the specialized source both commands print (#648).
+function _specialized_function(out::AbstractString, fn)
+    args = get(fn, "args", Any[])
+    return SpecializedFunction(
+        out,
+        String(fn["name"]),
+        _mstr(fn, "symbol"),
+        String[String(a["rust_type"]) for a in args],
+        String(fn["return_type"]),
+        String[_mstr(a, "abi") for a in args],
+        _mbool(fn, "has_owned_string_helper"),
+        _mbool(fn, "has_borrowed_string_helper"),
+        _ffi_name_of(fn),
+    )
 end
 
 """
@@ -1192,21 +1197,8 @@ function specialize_generic_group(source::String, specs)
         out = _run_extractor(["specialize-many", "--spec", spec_path,
                               "--manifest", manifest_path, src])
         manifest = _parse_manifest(read(manifest_path, String))
-        functions = SpecializedFunction[]
-        for fn in _mvec(manifest, "functions")
-            args = get(fn, "args", Any[])
-            push!(functions, SpecializedFunction(
-                out,
-                String(fn["name"]),
-                _mstr(fn, "symbol"),
-                String[String(a["rust_type"]) for a in args],
-                String(fn["return_type"]),
-                String[_mstr(a, "abi") for a in args],
-                _mbool(fn, "has_owned_string_helper"),
-                _mbool(fn, "has_borrowed_string_helper"),
-                _ffi_name_of(fn),
-            ))
-        end
+        functions = SpecializedFunction[_specialized_function(out, fn)
+                                        for fn in _mvec(manifest, "functions")]
         return (source = out, functions = functions)
     end
 end
