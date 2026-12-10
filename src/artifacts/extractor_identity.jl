@@ -36,9 +36,9 @@ binary beside it still has that SHA-256.
 const EXTRACTOR_IDENTITY_FILENAME = "rustcall-extract.identity.toml"
 
 # This package's own release crates, whose `[package] version` (and the
-# lockfile lines recording it) leave the identity. Mirrors
-# `RUSTCALL_RELEASE_CRATES` in `src/artifacts/artifact_id.jl`, which this file cannot
-# see from `deps/build.jl`.
+# lockfile lines recording it) leave the identity. The one definition:
+# `RUSTCALL_RELEASE_CRATES` in `src/artifacts/artifact_id.jl` is this tuple
+# (#649); it is defined here because `deps/build.jl` includes this file alone.
 const EXTRACTOR_RELEASE_CRATES = ("rustcall_julia_core", "rustcall_extract",
                                   "rustcall_julia_macros", "rustcall_julia_macros_impl")
 

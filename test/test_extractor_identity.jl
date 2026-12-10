@@ -307,6 +307,56 @@ end
         end
     end
 
+    # `deps/build.jl` includes `extractor_identity.jl` alone, so the release
+    # crates and the lockfile rewrite exist on both sides; neither may drift
+    # from the artifact identity's (#649).
+    @testset "one release-crate list, one lockfile rewrite (#649)" begin
+        @test RustCall.RUSTCALL_RELEASE_CRATES === RustCall.EXTRACTOR_RELEASE_CRATES
+        release = collect(String, RustCall.EXTRACTOR_RELEASE_CRATES)
+        versions = Dict{String, String}()
+        for name in release
+            v = RustCall._ei_package_field(joinpath(_EI_ROOT, "deps", name), "version")
+            v === nothing || (versions[name] = v)
+        end
+        lock = joinpath(_EI_CRATE, "Cargo.lock")
+        ei = RustCall._ei_lockfile_without_release_versions(read(lock, String), release, versions)
+        @test ei == RustCall._identity_file_bytes(lock; release_names = release)
+        @test ei != read(lock)   # the release versions did leave
+        # A qualified reference (a same-named registry fork in the graph) and
+        # a registry entry of a release crate's name: both rewrites keep the
+        # registry package's version and unqualify only the path one.
+        text = """
+            version = 4
+
+            [[package]]
+            name = "app"
+            version = "0.1.0"
+            dependencies = [
+             "rustcall_julia_core 0.7.4",
+             "rustcall_julia_core 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+             "syn",
+            ]
+
+            [[package]]
+            name = "rustcall_julia_core"
+            version = "0.7.4"
+
+            [[package]]
+            name = "rustcall_julia_core"
+            version = "0.1.0"
+            source = "registry+https://github.com/rust-lang/crates.io-index"
+            """
+        mktempdir() do dir
+            path = joinpath(dir, "Cargo.lock")
+            write(path, text)
+            ei = RustCall._ei_lockfile_without_release_versions(
+                text, ["rustcall_julia_core"], Dict("rustcall_julia_core" => "0.7.4"))
+            @test ei == RustCall._identity_file_bytes(path; release_names = ["rustcall_julia_core"])
+            @test !occursin("version = \"0.7.4\"", String(copy(ei)))
+            @test occursin("version = \"0.1.0\"\nsource", String(copy(ei)))
+        end
+    end
+
     @testset "this tree, through Cargo" begin
         if !_ei_toolchain()
             @test_skip "needs a Rust toolchain"
