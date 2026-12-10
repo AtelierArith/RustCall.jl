@@ -248,7 +248,7 @@ function _pyo3_extension_artifact(cache_dir::AbstractString, info::CrateInfo,
 end
 
 """
-    _pyo3_host_build_env(python, fingerprint, module_name) -> Vector{Pair{String, String}}
+    _pyo3_host_build_env(snapshot, python, fingerprint, module_name) -> Vector{Pair{String, String}}
 
 The build environment the host-path extension is keyed by: `artifact_build_env()`
 — `RUSTFLAGS`, a build script's `CC` and the rest of the #282 allowlist, which
@@ -262,10 +262,6 @@ to `python` itself, which the key records under the same name. Reading only the
 environment and a file, this starts no process, so the precompile workload can
 compute it (#449).
 """
-_pyo3_host_build_env(python::AbstractString, fingerprint::AbstractString,
-                     module_name::AbstractString) =
-    _pyo3_host_build_env(BuildEnvSnapshot(), python, fingerprint, module_name)
-
 function _pyo3_host_build_env(snapshot::BuildEnvSnapshot, python::AbstractString,
                               fingerprint::AbstractString, module_name::AbstractString)
     build_env = filter(p -> first(p) != "PYO3_PYTHON",

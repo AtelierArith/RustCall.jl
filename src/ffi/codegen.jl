@@ -280,11 +280,6 @@ A `StateView` into `STATE`: every access takes the state lock (`REGISTRY_LOCK`).
 const PANIC_CHANNELS = _state_view(:panic_channels,
     Dict{Tuple{String, String}, Ptr{Cvoid}}())
 
-# Buffer for one panic message. Panic text is short; a message longer than this
-# is fetched again with an exact-size buffer (the channel keeps it until it has
-# been read whole).
-const _PANIC_BUFFER_BYTES = 4096
-
 """
     panic_channel_pointer(lib_name, symbol) -> Ptr{Cvoid}
 
@@ -370,9 +365,8 @@ platform Julia runs on (aarch64 raises `cfunction: closures are not supported
 on this platform`), so no generated wrapper uses one. Instead the wrapper
 pushes a `CallbackFrame` holding the call's trampolines onto a **task-local
 stack** for the duration of the call, and passes Rust a constant pointer to
-one of the plain slot functions `_callback_slot_1` … `_callback_slot_N`
-(`CALLBACK_SLOTS`), each compiled by `@cfunction` for the exact slot types of
-that argument. Slot `k` calls the `k`-th trampoline of the frame on top of the
+the singleton slot `CallbackSlot{k, R}()` (`k` ≤ `CALLBACK_SLOTS`), compiled
+by `@cfunction` for the exact slot types of that argument. Slot `k` calls the `k`-th trampoline of the frame on top of the
 stack. Nested calls push their own frames and pop them on return, so the top
 is always the innermost call in progress — which is the one Rust is running
 right now, because a callback may only be invoked while the call that passed
@@ -502,24 +496,6 @@ function (::CallbackSlot{K, R})(args...) where {K, R}
     catch e
         _store_callback_error!(e, catch_backtrace())
         return _callback_zero(R)
-    end
-end
-
-# The slot functions bindings files of format <= 11 name
-# (`RustCall._callback_slot_k`). They do not know their return type, so they
-# can only return `nothing` when there is no trampoline to call — correct for
-# a `Cvoid` callback; regenerate such a file to get `CallbackSlot` (#460).
-for k in 1:CALLBACK_SLOTS
-    name = Symbol("_callback_slot_", k)
-    @eval function $name(args...)
-        t = _callback_trampoline($k)
-        if t === nothing
-            _store_callback_error!(RustError(
-                "a callback (slot $($k)) was invoked with no call in progress that passed it (#296)"),
-                backtrace())
-            return nothing
-        end
-        return t(args...)
     end
 end
 
@@ -862,25 +838,6 @@ function register_function(name::String, lib_name::String, ret_type::Type, arg_t
     FUNCTION_REGISTRY_BY_LIB[(lib_name, name)] = info
     FUNCTION_REGISTRY[name] = info
     return info
-end
-
-"""
-    get_function_info(name::String) -> Union{FunctionInfo, Nothing}
-
-Get the registered function info for a function name.
-"""
-function get_function_info(name::String)
-    return get(FUNCTION_REGISTRY, name, nothing)
-end
-
-"""
-    get_function_info(lib_name::String, name::String) -> Union{FunctionInfo, Nothing}
-
-Get registered function info scoped to a library. Falls back to name-only registry
-for backward compatibility.
-"""
-function get_function_info(lib_name::String, name::String)
-    return get(FUNCTION_REGISTRY_BY_LIB, (lib_name, name), get(FUNCTION_REGISTRY, name, nothing))
 end
 
 """

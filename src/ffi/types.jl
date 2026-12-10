@@ -245,24 +245,6 @@ end
 
 # String conversion functions
 
-"""
-    rust_string_to_julia(rs::RustString) -> String
-
-Convert a RustString to a Julia String.
-This copies the data from Rust memory to Julia memory.
-"""
-function rust_string_to_julia(rs::RustString)
-    if rs.ptr == C_NULL || rs.len == 0
-        return ""
-    end
-
-    # Read the bytes from Rust memory
-    bytes = Vector{UInt8}(undef, rs.len)
-    unsafe_copyto!(pointer(bytes), convert(Ptr{UInt8}, rs.ptr), rs.len)
-
-    # Convert to Julia String
-    return String(bytes)
-end
 
 """
     rust_str_to_julia(rs::RustStr) -> String

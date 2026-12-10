@@ -41,7 +41,7 @@ const _EMITTED_PYTHONCALL_ALIAS = Symbol("rustcall′PythonCall")
 # the modules reach through RustCall (#339). Everything else of RustCall is
 # spelled `RustCall.<name>` in a template, which `@_emitted` rewrites the same way.
 const _EMITTED_RUSTCALL_NAMES = (:RustCall, :Libdl, :call_rust_function,
-                                 :get_function_pointer_from_lib, :RustResult, :RustOption,
+                                 :RustResult, :RustOption,
                                  :_check_not_freed, :_call_rust_owned_string_ptr,
                                  :_call_rust_borrowed_string_ptr, :convert_return,
                                  :_result_payload, :FFIByValue)

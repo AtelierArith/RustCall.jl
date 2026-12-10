@@ -67,15 +67,7 @@ if [[ -n "$hits" ]]; then
            "$hits"
 fi
 
-# 2. Likewise a destructor.
-hits=$(call_sites 'struct_free_pointer' 'structs\.jl')
-if [[ -n "$hits" ]]; then
-    report "A struct destructor may only be taken as part of a snapshot (issue #277)." \
-           "Use artifact_generation_snapshot(lib, struct) — it pairs the destructor with the liveness flag of the image that exports it." \
-           "$hits"
-fi
-
-# 3. ...and a panic channel.
+# 2. Likewise a panic channel.
 hits=$(call_sites 'panic_channel_pointer' 'codegen\.jl')
 if [[ -n "$hits" ]]; then
     report "A panic channel may only be taken as part of a snapshot (issue #277)." \
@@ -83,7 +75,7 @@ if [[ -n "$hits" ]]; then
            "$hits"
 fi
 
-# 4. A bare function pointer by name is the classic half-snapshot: the call
+# 3. A bare function pointer by name is the classic half-snapshot: the call
 #    would then need a second lookup for its channel and its return ABI.
 hits=$(call_sites 'get_function_pointer' 'ruststr\.jl')
 if [[ -n "$hits" ]]; then
@@ -92,7 +84,7 @@ if [[ -n "$hits" ]]; then
            "$hits"
 fi
 
-# 5. The return ABI decides how the return slot is read, so it belongs to the
+# 4. The return ABI decides how the return slot is read, so it belongs to the
 #    snapshot too: a pointer from the retired generation read with the
 #    replacement's ABI is memory corruption, not a wrong answer.
 hits=$(call_sites 'get_function_return_type' 'codegen\.jl')
@@ -102,7 +94,7 @@ if [[ -n "$hits" ]]; then
            "$hits"
 fi
 
-# 6. The generated @rust_crate modules read their generation exactly once per
+# 5. The generated @rust_crate modules read their generation exactly once per
 #    call, through `_LIB_GEN[]`. A template that reached for a handle or a flag
 #    any other way would be back to two unsynchronised cells.
 hits=$(grep -rnE --include='*.jl' '_LIB_HANDLE|_LIB_ALIVE' "$dir" \

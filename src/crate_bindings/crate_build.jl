@@ -786,17 +786,3 @@ function compute_crate_hash(info::CrateInfo; release::Bool = true,
         extra = extra,
     ))
 end
-
-"""
-    get_function_pointer_from_lib(lib_handle::Ptr{Cvoid}, func_name::String) -> Ptr{Cvoid}
-
-Get a function pointer from a loaded library.
-
-No generated wrapper calls it — they resolve through their module's generation
-snapshot. It stays because the `import RustCall: ...` prelude of every file an
-older RustCall wrote with `write_bindings_to_file` names it, and such a file of
-this `MAJOR.MINOR` must keep loading (`BINDINGS_FORMAT_VERSION`).
-"""
-function get_function_pointer_from_lib(lib_handle::Ptr{Cvoid}, func_name::String)
-    Libdl.dlsym(lib_handle, func_name)
-end
