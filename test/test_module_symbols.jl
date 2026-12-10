@@ -182,7 +182,7 @@ end
             @test occursin("\nmodule b\n", code)
             @test occursin("\nmodule deep_er\n", code)
             @test occursin("end # module deep_er", code)
-            @test occursin("_call_target(var\"#TC#fn#rustcall_a__deep_0er__snake_0case_0fn\", \"rustcall_a__deep_0er__snake_0case_0fn\")", code)
+            @test occursin("_call_target(var\"#TC#fn#rustcall_a__deep_0er__snake_0case_0fn\", \"rustcall_a__deep_0er__snake_0case_0fn\"; borrows = ())", code)
             @test occursin("_ctor_target(var\"#TC#m#rustcall_a__C_new\", \"rustcall_a__C_new\", \"a__C_free\")", code)
             @test occursin("_struct_generation(var\"#TC#free#b__C_free\", \"b__C_free\")", code)
             # The per-method string buffer of `a::C::describe` is released
@@ -492,7 +492,7 @@ end
                 content = read(output_path, String)
                 @test occursin("\nmodule a\n", content)
                 @test occursin("\nmodule b\n", content)
-                @test occursin("_call_target(var\"#TC#fn#rustcall_a__run\", \"rustcall_a__run\")", content)
+                @test occursin("_call_target(var\"#TC#fn#rustcall_a__run\", \"rustcall_a__run\"; borrows = ())", content)
                 @test occursin("_ctor_target(var\"#TC#m#rustcall_b__C_new\", \"rustcall_b__C_new\", \"b__C_free\")", content)
 
                 sandbox = Module(:MsSandbox)
