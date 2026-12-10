@@ -33,7 +33,7 @@ s = "$(types[1])"      # => "i32"
 | 別名 | 実体 | 備考 |
 |------|------|------|
 | `Cvoid` | `Nothing` | `Cvoid === Nothing` は `true` |
-| `Cstring` | `Ptr{UInt8}` | `Cstring === Ptr{UInt8}` は `true` |
+| `Cstring` | — | 別名ではなく独立した型。`Ptr{UInt8}` とは変換で行き来する（`Cstring === Ptr{UInt8}` は `false`） |
 | `Cwstring` | `Ptr{Cwchar_t}` | 文字型はプラットフォーム依存 |
 | `Cuint` | `UInt32` | ほとんどの環境 |
 | `Clong` | `Int64` | 64ビット Linux/macOS。Windows は `Int32` |
@@ -49,7 +49,7 @@ julia> Cvoid === Nothing
 true
 
 julia> Cstring === Ptr{UInt8}
-true
+false
 ```
 
 ### [対処方法](@id How-to-Handle)
