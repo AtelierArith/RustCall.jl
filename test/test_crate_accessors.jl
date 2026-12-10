@@ -85,6 +85,10 @@ _ca_accessor_names(text) =
         written = RustCall.emit_crate_module_code(wrapped, "/tmp/libcrate_accessors_pyo3.so")
         @test occursin("RustCall.RustVec{rustcall′Base.Int32}", written)
         @test !isempty(_ca_accessor_names(written))
+        # The `Vec` setter's template has a `GC.@preserve`, whose macro call
+        # carries a line node of its own; none may reach the file.
+        @test occursin("GC.@preserve", written)
+        @test !occursin("#=", written)
         modex = only(filter(x -> x isa Expr && x.head === :module, Meta.parseall(written).args))
         @test isempty(_bindings_surface_findings(modex))
     end
