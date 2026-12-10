@@ -47,3 +47,24 @@ end
         end
     end
 end
+
+@testset "a PyResult<()> success is Base.nothing, whatever the crate names (PR #661 review)" begin
+    # The unit `Ok` value was spliced as the bare symbol `:nothing`, which an
+    # argument or a crate item named `nothing` would capture: the call then
+    # returned the argument, or failed to build `RustResult{Nothing, ...}`.
+    sig = RustCall.RustFunctionSignature("touch", ["nothing"], ["i32"], "PyResult<()>", false, String[];
+                                         symbol = "rustcall_touch", return_kind = :py_result, ok_type = "()")
+    written = RustCall._emit_function_code(sig)
+    @test occursin("(true, rustcall′Base.nothing)", written)
+    @test !occursin("(true, nothing)", written)
+    in_memory = string(RustCall._generate_crate_function_wrapper(sig))
+    @test occursin("(true, Base.nothing)", in_memory)
+
+    method = RustCall.RustMethod("touch", false, false, ["nothing"], ["i32"], "PyResult<()>";
+                                 return_kind = :py_result, ok_type = "()")
+    info = RustCall.RustStructInfo("Holder", String[], [method], "", Tuple{String, String}[], true,
+                                   Dict{String, Bool}())
+    in_memory = string(RustCall._generate_crate_method_wrapper(info, method))
+    @test occursin("(true, Base.nothing)", in_memory)
+    @test occursin("(true, rustcall′Base.nothing)", RustCall._emit_method_code(info, method))
+end
