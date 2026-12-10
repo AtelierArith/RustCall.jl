@@ -611,44 +611,6 @@ function get_built_library_path(project::CargoProject, release::Bool;
 end
 
 """
-    hash_dependencies(deps::Vector{DependencySpec}) -> String
-
-Generate a hash of the dependency specifications for cache keying.
-
-# Arguments
-- `deps::Vector{DependencySpec}`: Dependencies to hash
-
-# Returns
-- `String`: Hex-encoded hash of the dependencies
-"""
-function hash_dependencies(deps::Vector{DependencySpec})
-    # Sort dependencies by name for consistent hashing
-    sorted_deps = sort(deps, by = d -> d.name)
-
-    # Build a canonical string representation
-    parts = String[]
-    for dep in sorted_deps
-        dep_str = dep.name
-        if !isnothing(dep.version)
-            dep_str *= ":$(dep.version)"
-        end
-        if !isempty(dep.features)
-            dep_str *= ":[$(join(sort(dep.features), ","))]"
-        end
-        if !isnothing(dep.git)
-            dep_str *= ":git=$(dep.git)"
-        end
-        if !isnothing(dep.path)
-            dep_str *= ":path=$(dep.path)"
-        end
-        push!(parts, dep_str)
-    end
-
-    canonical = join(parts, ";")
-    bytes2hex(sha256(canonical))
-end
-
-"""
     _check_cargo_profile(id::ArtifactId, release::Bool)
 
 Refuse to build when the profile recorded in `id` is not the one being built.

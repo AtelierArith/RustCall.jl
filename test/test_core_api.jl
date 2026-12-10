@@ -195,6 +195,21 @@ using Test
         # Test rust_str_to_julia
         s3 = RustCall.rust_str_to_julia(rs)
         @test s3 == "world"
+
+        # One ptr+len -> String copy for every view and buffer (#646).
+        bytes = Vector{UInt8}("héllo")
+        GC.@preserve bytes begin
+            p = pointer(bytes)
+            copied = RustCall._copy_rust_bytes(p, length(bytes))
+            @test copied == "héllo"
+            @test RustCall._crust_str_to_julia(RustCall.CRustStr(p, UInt(length(bytes)))) == "héllo"
+            @test RustCall._crust_string_to_julia(RustCall.CRustString(p, UInt(2), UInt(8))) == "h\xc3"
+            @test RustCall._copy_rust_bytes(p, 0) == ""
+        end
+        # The copy owns its bytes: overwriting the source leaves it unchanged.
+        fill!(bytes, UInt8('x'))
+        @test copied == "héllo"
+        @test RustCall._copy_rust_bytes(Ptr{UInt8}(C_NULL), 5) == ""
     end
 
     @testset "Compiler Configuration" begin

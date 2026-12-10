@@ -13,8 +13,7 @@
 #
 #   direct rustc    `generate_cache_key`, `_rustc_block_identity` (src/artifacts/cache.jl,
 #                   src/macros/ruststr.jl) — one value for the disk key and the name
-#   Cargo           `_cargo_block_id`, `_cargo_block_identity`,
-#                   `build_cargo_project_cached`
+#   Cargo           `_cargo_block_id`, `build_cargo_project_cached`
 #   generics        `_monomorphization_id` (src/macros/generics.jl)
 #   crate bindings  `compute_crate_hash` (src/crate_bindings/crate_bindings.jl)
 #

@@ -517,6 +517,8 @@ using Test
         # Test _defer_vec_drop adds to the queue
         RustCall._defer_vec_drop(Ptr{Cvoid}(UInt(0xBEEF)), UInt(10), UInt(20), "TestVecType", :nonexistent_vec_drop)
         @test RustCall.deferred_drop_count() == initial_count + 2
+        # One counter under two names (#646).
+        @test RustCall.get_deferred_drop_count() == RustCall.deferred_drop_count()
 
         # flush_deferred_drops should not crash on unknown symbols
         # (deferred entries with nonexistent symbols remain in the queue)

@@ -2,6 +2,10 @@
 
 """
 Mapping from Julia types to Rust type names (as Strings).
+
+The one Julia -> Rust spelling table (#646): `juliatype_to_rust` reads it, and
+so does `julia_type_to_rust_string` (`src/macros/generics.jl`), which spells
+the type arguments of a monomorphized generic.
 """
 const JULIA_TO_RUST_TYPE_MAP = Base.ImmutableDict(Base.ImmutableDict{Type, String}(),
     # Signed integers
@@ -27,6 +31,11 @@ const JULIA_TO_RUST_TYPE_MAP = Base.ImmutableDict(Base.ImmutableDict{Type, Strin
 
     # Void
     Cvoid => "()",
+
+    # Strings are passed as a byte pointer. `Cstring` is a primitive type of
+    # its own, not a `Ptr` (`Cstring <: Ptr` is false), so it needs its own row.
+    String => "*const u8",
+    Cstring => "*const u8",
 )
 
 """
@@ -84,19 +93,12 @@ juliatype_to_rust(String)  # => "*const u8" (for FFI)
 juliatype_to_rust(Cstring) # => "*const u8"
 ```
 """
-juliatype_to_rust(::Type{String}) = "*const u8"  # String is passed as *const u8 in FFI
-juliatype_to_rust(::Type{Cstring}) = "*const u8"
 juliatype_to_rust(::Type{RustString}) = "String"
 juliatype_to_rust(::Type{RustStr}) = "&str"  # RustStr represents Rust's &str
 juliatype_to_rust(::Type{Int}) = Sys.WORD_SIZE == 64 ? "i64" : "i32"
 juliatype_to_rust(::Type{UInt}) = Sys.WORD_SIZE == 64 ? "u64" : "u32"
 
 function juliatype_to_rust(julia_type::Type{<:Ptr})
-    # Cstring is an alias of Ptr{UInt8} and is conventionally treated as const.
-    if julia_type == Cstring
-        return "*const u8"
-    end
-
     inner_type = eltype(julia_type)
     if inner_type == Cvoid
         return "*mut c_void"

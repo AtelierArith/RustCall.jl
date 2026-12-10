@@ -703,8 +703,8 @@ using TOML
                 @test occursin("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=--cfg foo", key)
                 @test !occursin("s3cret", key) && !occursin("AUTH_TOKEN", key)
                 # ... and it is part of the library identity.
-                @test RustCall._cargo_block_identity("fn f() {}", "deps", key) !=
-                      RustCall._cargo_block_identity("fn f() {}", "deps", "")
+                @test RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], key)) !=
+                      RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], ""))
             end
 
             # CARGO_HOME selects the Cargo configuration the probe observes
@@ -723,8 +723,8 @@ using TOML
                     digest = RustCall._cargo_config_digest()
                     @test digest != "absent"
                     @test occursin(RustCall._CARGO_CONFIG_LINE * digest, key_home)
-                    @test RustCall._cargo_block_identity("fn f() {}", "deps", key_home) !=
-                          RustCall._cargo_block_identity("fn f() {}", "deps", key_default)
+                    @test RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], key_home)) !=
+                          RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], key_default))
                     # The probe sees the config's `--cfg`, so the block identity
                     # and the cfg text follow CARGO_HOME.
                     probe = RustCall._cargo_cfg_text()
@@ -775,10 +775,10 @@ using TOML
 
             # The Cargo environment is part of the library identity, so a build
             # under different flags cannot hit the cache of another one.
-            id_a = RustCall._cargo_block_identity("fn f() {}", "deps", "RUSTFLAGS=-C panic=abort")
-            id_b = RustCall._cargo_block_identity("fn f() {}", "deps", "RUSTFLAGS=")
+            id_a = RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "RUSTFLAGS=-C panic=abort"))
+            id_b = RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "RUSTFLAGS="))
             @test id_a != id_b
-            @test id_a == RustCall._cargo_block_identity("fn f() {}", "deps", "RUSTFLAGS=-C panic=abort")
+            @test id_a == RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "RUSTFLAGS=-C panic=abort"))
         end
         @test RustCall._cargo_cfg_text() == cargo_cfg   # cache keyed by environment
         lenient_host = RustCall.extract_manifest(code; mode = "crate", cfg = :lenient)
@@ -857,14 +857,17 @@ using TOML
             # both adapters are `artifact_key` of an `ArtifactId` now (#278), so
             # what is asserted is the property, not the internal equality.
             @test !isdefined(RustCall, :_block_identity)
-            @test RustCall._cargo_block_identity("x", "d", "e") !=
-                  RustCall._cargo_block_identity("x", "d", "f")
-            @test RustCall._cargo_block_identity("x", "d", "e") !=
-                  RustCall._cargo_block_identity("y", "d", "e")
+            # The Cargo key tests exercise the key production uses (#646):
+            # `_cargo_block_identity`, a second formula only tests called, is gone.
+            @test !isdefined(RustCall, :_cargo_block_identity)
+            @test RustCall.artifact_key(RustCall._cargo_block_id("x", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "e")) !=
+                  RustCall.artifact_key(RustCall._cargo_block_id("x", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "f"))
+            @test RustCall.artifact_key(RustCall._cargo_block_id("x", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "e")) !=
+                  RustCall.artifact_key(RustCall._cargo_block_id("y", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "e"))
             # The two kinds cannot collide even on identical inputs.
-            @test RustCall._cargo_block_identity("x", "", "") !=
+            @test RustCall.artifact_key(RustCall._cargo_block_id("x", RustCall.DependencySpec[], "")) !=
                   RustCall._rustc_block_identity("x", o0, snapshot_o0)
-            @test length(RustCall._cargo_block_identity("x", "d", "e")) == 64
+            @test length(RustCall.artifact_key(RustCall._cargo_block_id("x", RustCall.DependencySpec[RustCall.DependencySpec("rand", version = "0.8")], "e"))) == 64
 
             # A reload that derives another library name than the one a
             # precompiled module stored (toolchain fingerprint, compiler snapshot
@@ -1007,12 +1010,20 @@ using TOML
 
     @testset "Cargo block identity includes the dependency set" begin
         src = "#[no_mangle] pub extern \"C\" fn dep_probe() -> i32 { 1 }"
-        d1 = RustCall.hash_dependencies([RustCall.DependencySpec("rand", version = "0.8")])
-        d2 = RustCall.hash_dependencies([RustCall.DependencySpec("rand", version = "0.9")])
-        d3 = RustCall.hash_dependencies([RustCall.DependencySpec("rand", version = "0.8", features = ["small_rng"])])
-        @test RustCall._cargo_block_identity(src, d1) == RustCall._cargo_block_identity(src, d1)
-        @test RustCall._cargo_block_identity(src, d1) != RustCall._cargo_block_identity(src, d2)
-        @test RustCall._cargo_block_identity(src, d1) != RustCall._cargo_block_identity(src, d3)
+        d1 = [RustCall.DependencySpec("rand", version = "0.8")]
+        d2 = [RustCall.DependencySpec("rand", version = "0.9")]
+        d3 = [RustCall.DependencySpec("rand", version = "0.8", features = ["small_rng"])]
+        key(deps) = RustCall.artifact_key(RustCall._cargo_block_id(src, deps))
+        @test key(d1) == key(d1)
+        @test key(d1) != key(d2)
+        @test key(d1) != key(d3)
+        # The order the dependencies are declared in is not part of the key.
+        both = [RustCall.DependencySpec("ndarray", version = "0.15"),
+                RustCall.DependencySpec("serde", version = "1.0")]
+        @test key(both) == key(reverse(both))
+        @test key(both) != key(both[1:1])
+        # `hash_dependencies` keyed only the removed `_cargo_block_identity` (#646).
+        @test !isdefined(RustCall, :hash_dependencies)
     end
 
     @testset "cache keys include the toolchain fingerprint" begin

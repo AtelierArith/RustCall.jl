@@ -967,26 +967,6 @@ function _cargo_block_id(expanded_source::AbstractString, dependencies,
 end
 
 """
-    _cargo_block_identity(expanded_source, deps_hash, cargo_env = "") -> String
-
-The `artifact_key` of a Cargo-backed block described by an opaque dependency
-digest (`hash_dependencies`) rather than by the specs themselves. Kept for
-callers — and tests — that only have the digest; `_cargo_block_id` is the
-richer form the compile path uses, and the two deliberately produce different
-keys because they describe the dependency set differently.
-"""
-function _cargo_block_identity(expanded_source::AbstractString, deps_hash::AbstractString,
-                              cargo_env::AbstractString = "")
-    return artifact_key(ArtifactId(
-        kind = "cargo",
-        source = String(expanded_source),
-        codegen = Pair{String, String}["profile" => "release"],
-        dependencies = String[String(deps_hash)],
-        build_env = Pair{String, String}["cargo-env" => String(cargo_env)],
-    ))
-end
-
-"""
     _rustc_block_identity(wrapped_source, compiler, cfg_text) -> String
 
 Identity of a block built by `rustc` directly. A thin adapter over

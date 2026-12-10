@@ -1595,25 +1595,9 @@ function _call_rust_constructor(lib_name::String, func_name::String,
     return (ptr, target)
 end
 
-function _crust_string_to_julia(raw::CRustString)
-    if raw.ptr == C_NULL || raw.len == 0
-        return ""
-    end
+_crust_string_to_julia(raw::CRustString) = _copy_rust_bytes(raw.ptr, raw.len)
 
-    bytes = Vector{UInt8}(undef, raw.len)
-    unsafe_copyto!(pointer(bytes), raw.ptr, raw.len)
-    return String(bytes)
-end
-
-function _crust_str_to_julia(raw::CRustStr)
-    if raw.ptr == C_NULL || raw.len == 0
-        return ""
-    end
-
-    bytes = Vector{UInt8}(undef, raw.len)
-    unsafe_copyto!(pointer(bytes), raw.ptr, raw.len)
-    return String(bytes)
-end
+_crust_str_to_julia(raw::CRustStr) = _copy_rust_bytes(raw.ptr, raw.len)
 
 function _call_rust_owned_string(lib_name::String, func_name::String, free_func_name::String, args...; borrows = (), slice_args::Bool = false,
                                  optional_owner_args::Bool = false)

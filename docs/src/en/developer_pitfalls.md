@@ -40,7 +40,7 @@ separate method specializations for aliased types causes a
 | Alias | Underlying Type | Notes |
 |-------|----------------|-------|
 | `Cvoid` | `Nothing` | `Cvoid === Nothing` is `true` |
-| `Cstring` | `Ptr{UInt8}` | `Cstring === Ptr{UInt8}` is `true` |
+| `Cstring` | — | Not an alias: its own type, converted to and from `Ptr{UInt8}` (`Cstring === Ptr{UInt8}` is `false`) |
 | `Cwstring` | `Ptr{Cwchar_t}` | Platform-dependent character type |
 | `Cuint` | `UInt32` | On most platforms |
 | `Clong` | `Int64` | On 64-bit Linux/macOS; `Int32` on Windows |
@@ -56,7 +56,7 @@ julia> Cvoid === Nothing
 true
 
 julia> Cstring === Ptr{UInt8}
-true
+false
 ```
 
 ### How to Handle

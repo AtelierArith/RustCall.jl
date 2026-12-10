@@ -709,14 +709,32 @@ function _save_cache_metadata_unlocked(cache_key::String, metadata::CacheMetadat
     # reads. The name is unique per process and per call, or two publishers of
     # one key share it and one truncates the other's (#394).
     tmp_path = _publish_temp_path(metadata_path)
+    # A flat JSON object, every value escaped (`_json_write_string`, #646) so a
+    # `"` or `\` in a field cannot end its string early.
+    fields = (
+        "cache_key" => metadata.cache_key,
+        "code_hash" => metadata.code_hash,
+        "compiler_config" => metadata.compiler_config,
+        "target_triple" => metadata.target_triple,
+        "created_at" => string(metadata.created_at),
+    )
     open(tmp_path, "w") do io
         println(io, "{")
-        println(io, "  \"cache_key\": \"$(metadata.cache_key)\",")
-        println(io, "  \"code_hash\": \"$(metadata.code_hash)\",")
-        println(io, "  \"compiler_config\": \"$(metadata.compiler_config)\",")
-        println(io, "  \"target_triple\": \"$(metadata.target_triple)\",")
-        println(io, "  \"created_at\": \"$(metadata.created_at)\",")
-        println(io, "  \"functions\": [$(join(map(f -> "\"$f\"", metadata.functions), ", "))]")
+        for (k, v) in fields
+            print(io, "  ")
+            _json_write_string(io, k)
+            print(io, ": ")
+            _json_write_string(io, v)
+            println(io, ",")
+        end
+        print(io, "  ")
+        _json_write_string(io, "functions")
+        print(io, ": [")
+        for (i, f) in enumerate(metadata.functions)
+            i > 1 && print(io, ", ")
+            _json_write_string(io, f)
+        end
+        println(io, "]")
         println(io, "}")
     end
     mv(tmp_path, metadata_path, force=true)
@@ -759,32 +777,25 @@ function _load_cache_metadata_unlocked(cache_key::String)
     end
 
     try
-        content = read(metadata_path, String)
-
-        # Parse simple JSON fields written by save_cache_metadata.
-        # The format is a flat object with string values and one string-array value.
-        function _extract_string_field(text, key)
-            m = match(Regex("\"$(key)\"\\s*:\\s*\"([^\"]*)\""), text)
-            return m === nothing ? "" : String(m.captures[1])
+        # Read with the JSON reader (`parse_json`, #646). A missing field reads
+        # as "" and a missing timestamp as now, as before.
+        parsed = parse_json(read(metadata_path, String))
+        parsed isa Dict{String, Any} ||
+            error("$(metadata_path) is not a JSON object")
+        field(key) = begin
+            v = get(parsed, key, "")
+            v isa String || error("field \"$(key)\" of $(metadata_path) is not a string")
+            v
         end
-
-        ck = _extract_string_field(content, "cache_key")
-        ch = _extract_string_field(content, "code_hash")
-        cc = _extract_string_field(content, "compiler_config")
-        tt = _extract_string_field(content, "target_triple")
-        ca_str = _extract_string_field(content, "created_at")
-
-        # Parse the functions array: "functions": ["f1", "f2"]
-        funcs = String[]
-        m_funcs = match(r"\"functions\"\s*:\s*\[([^\]]*)\]", content)
-        if m_funcs !== nothing
-            arr_content = m_funcs.captures[1]
-            for m_item in eachmatch(r"\"([^\"]+)\"", arr_content)
-                push!(funcs, String(m_item.captures[1]))
-            end
-        end
-
-        # Parse created_at datetime
+        ck = field("cache_key")
+        ch = field("code_hash")
+        cc = field("compiler_config")
+        tt = field("target_triple")
+        ca_str = field("created_at")
+        raw_funcs = get(parsed, "functions", Any[])
+        raw_funcs isa Vector{Any} && all(f -> f isa String, raw_funcs) ||
+            error("field \"functions\" of $(metadata_path) is not an array of strings")
+        funcs = String[f for f in raw_funcs]
         created_at = isempty(ca_str) ? Dates.now() : DateTime(ca_str)
 
         return CacheMetadata(ck, ch, cc, tt, created_at, funcs)

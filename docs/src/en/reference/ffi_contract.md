@@ -12,7 +12,9 @@ pointer and a `*const u8` is a plain byte pointer; neither is a NUL-terminated C
 string.
 
 The reverse direction still has a table of its own, since a Julia type does not
-determine a Rust spelling:
+determine a Rust spelling. It is the only one: `juliatype_to_rust` reads it, and
+so does `julia_type_to_rust_string`, which spells the type arguments of a
+monomorphized generic (every row except `Cvoid`, #646):
 
 ```julia
 # Julia to Rust type mapping
@@ -21,14 +23,18 @@ const JULIA_TO_RUST_TYPE_MAP = Dict{Type, String}(
     Int16 => "i16",
     Int32 => "i32",
     Int64 => "i64",
+    Int128 => "i128",
     UInt8 => "u8",
     UInt16 => "u16",
     UInt32 => "u32",
     UInt64 => "u64",
+    UInt128 => "u128",
     Float32 => "f32",
     Float64 => "f64",
     Bool => "bool",
     Cvoid => "()",
+    String => "*const u8",
+    Cstring => "*const u8",
 )
 ```
 

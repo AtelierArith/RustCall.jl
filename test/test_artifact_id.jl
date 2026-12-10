@@ -785,11 +785,8 @@ _id(; kwargs...) = RustCall.ArtifactId(;
 
         # The migrated adapters all return the full digest.
         compiler = RustCall.RustCompiler(optimization_level = 2)
-        for k in (RustCall._cargo_block_identity("fn f() {}", "deps", ""),
-                  RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}",
-                                                                 RustCall.DependencySpec[], "")))
-            @test length(k) == 64
-        end
+        @test length(RustCall.artifact_key(RustCall._cargo_block_id("fn f() {}",
+                                                                   RustCall.DependencySpec[], ""))) == 64
         if RustCall.check_rustc_available()
             @test length(RustCall.generate_cache_key("fn f() {}", compiler)) == 64
             @test length(RustCall._rustc_block_identity("fn f() {}", compiler, "")) == 64

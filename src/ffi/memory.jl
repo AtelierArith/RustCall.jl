@@ -142,13 +142,10 @@ end
 
 Return the number of ownership objects waiting for deferred deallocation.
 A non-zero value indicates objects that could not be freed because the Rust
-helpers library was unavailable at drop time.
+helpers library was unavailable at drop time. The same count as
+`deferred_drop_count` (#646), under its older name.
 """
-function get_deferred_drop_count()
-    lock(DEFERRED_DROPS_LOCK) do
-        return length(_state_value(DEFERRED_DROPS).entries)
-    end
-end
+get_deferred_drop_count() = deferred_drop_count()
 
 """
     flush_deferred_drops() -> Int
