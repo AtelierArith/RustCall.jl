@@ -45,6 +45,13 @@ end
             @test !occursin("##", code)
             modex = only(filter(x -> x isa Expr && x.head === :module, Meta.parseall(code).args))
             @test isempty(_bindings_surface_findings(modex))
+            # A `$(cond ? nothing : ...)` hole in a `struct` body prints as a
+            # field named `nothing`; none may reach the file.
+            members = Any[]
+            walk(x) = x isa Expr && (x.head === :struct ? append!(members, x.args[3].args) : foreach(walk, x.args))
+            walk(modex)
+            @test !isempty(members)
+            @test !any(m -> m === :nothing || m === nothing, members)
         end
     end
 end
@@ -68,4 +75,22 @@ end
     in_memory = string(RustCall._generate_crate_method_wrapper(info, method))
     @test occursin("(true, Base.nothing)", in_memory)
     @test occursin("(true, rustcall′Base.nothing)", RustCall._emit_method_code(info, method))
+end
+
+@testset "a struct body's `nothing` hole is dropped before printing" begin
+    # `_generate_crate_struct_wrapper` splices `nothing` in place of the
+    # pointer-only constructor when an owned or optional-owner constructor
+    # takes that call surface. Printed as is, the written file would declare a
+    # field named `nothing` (#647).
+    ex = quote
+        mutable struct S
+            ptr::Ptr{Cvoid}
+            $(nothing)
+        end
+    end
+    @test occursin(r"\n\s+nothing\n", string(Base.remove_linenums!(copy(ex))))
+    RustCall._drop_nothing_members!(ex)
+    printed = RustCall._emitted_source(ex)
+    @test !occursin("nothing", printed)
+    @test Meta.parse(printed) isa Expr
 end

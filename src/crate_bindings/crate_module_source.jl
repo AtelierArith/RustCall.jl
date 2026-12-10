@@ -365,147 +365,17 @@ function _emitted_source_statements(ex)
 end
 
 """
-    _emit_struct_code(info::RustStructInfo) -> String
+    _emit_struct_code(info::RustStructInfo; strict, colliding) -> String
 
-Generate Julia code for a struct wrapper as a string.
+A struct's bindings as written source — the type and its constructors, its
+methods, the `get_<f>` / `set_<f>!` accessors and the property methods: the
+expression emitter's own `_generate_crate_struct_wrapper`, printed (#647), at
+this emission's strictness.
 """
 function _emit_struct_code(info::RustStructInfo; strict::Symbol = _ffi_strict(),
                            colliding::Set{String} = Set{String}())
-    # A struct the Rust codegen refuses (a generic crate struct, #462) gets no
-    # Julia type; the report names it at its entry point (#503).
-    if !_binds_julia_struct(info)
-        _boundary_item!(_boundary_label(info))
-        _rust_refused_item!(info.skip_reason, info.name; crate_item = :struct)
-        return ""
-    end
-    struct_name = julia_struct_name(info)
-    release_alive = _python_owned_handle(info) ? "rustcall′Base.Ref(true)" : "rustcall′alive"
-    free_symbol = ffi_struct_free_symbol(info.ffi_name)
-    free_cache = _target_cache_ref(:free, free_symbol)
-
-    lines = String[]
-
-    # Struct definition
-    push!(lines, _target_cache_source(:free, free_symbol))
-    push!(lines, "mutable struct $struct_name")
-    push!(lines, "    ptr::rustcall′Base.Ptr{rustcall′Base.Cvoid}")
-    # Captured at construction: the destructor, and the flag that says whether
-    # the library is still loaded. A finalizer must take no lock, resolve no
-    # symbol and log nothing (#249).
-    push!(lines, "    free_ptr::rustcall′Base.Ptr{rustcall′Base.Cvoid}")
-    push!(lines, "    alive::rustcall′Base.RefValue{rustcall′Base.Bool}")
-    push!(lines, "    free_channel::rustcall′Base.Ptr{rustcall′Base.Cvoid}")
-    push!(lines, "")
-    push!(lines, "    function $struct_name(rustcall′ptr::rustcall′Base.Ptr{rustcall′Base.Cvoid}, rustcall′free_ptr::rustcall′Base.Ptr{rustcall′Base.Cvoid}, rustcall′alive::rustcall′Base.RefValue{rustcall′Base.Bool}, rustcall′free_channel::rustcall′Base.Ptr{rustcall′Base.Cvoid} = rustcall′Base.C_NULL)")
-    push!(lines, "        rustcall′obj = new(rustcall′ptr, rustcall′free_ptr, rustcall′alive, rustcall′free_channel)")
-    push!(lines, "        rustcall′Base.finalizer(rustcall′RustCall.finalize_rust_object!, rustcall′obj)")
-    push!(lines, "        return rustcall′obj")
-    push!(lines, "    end")
-    push!(lines, "")
-    if !(_has_optional_owner_constructor(info) || _has_explicit_owned_constructor(info))
-        push!(lines, "    function $struct_name(rustcall′ptr::rustcall′Base.Ptr{rustcall′Base.Cvoid})")
-        push!(lines, "        rustcall′free_ptr, rustcall′alive, rustcall′free_channel = _struct_generation($free_cache, $(repr(free_symbol)))")
-        push!(lines, "        return $struct_name(rustcall′ptr, rustcall′free_ptr, $release_alive, rustcall′free_channel)")
-        push!(lines, "    end")
-    end
-    push!(lines, "end")
-    push!(lines, "export $struct_name")
-    push!(lines, "function rustcall′Base.show(rustcall′io::rustcall′Base.IO, rustcall′self::$struct_name)")
-    push!(lines, "    rustcall′Base.print(rustcall′io, rustcall′Base.nameof(@__MODULE__), \".$struct_name(\")")
-    push!(lines, "    rustcall′Base.show(rustcall′io, rustcall′Base.getfield(rustcall′self, :ptr))")
-    push!(lines, "    rustcall′Base.print(rustcall′io, \")\")")
-    push!(lines, "end")
-    push!(lines, "function rustcall′Base.show(rustcall′io::rustcall′Base.IO, ::MIME\"text/plain\", rustcall′self::$struct_name)")
-    push!(lines, "    rustcall′Base.show(rustcall′io, rustcall′self)")
-    push!(lines, "end")
-    push!(lines, "")
-
-    # Method wrappers
-    for m in info.methods
-        code = _emit_method_code(info, m; strict = strict, bare = !(julia_method_name(m) in colliding))
-        push!(lines, code)
-        push!(lines, "")
-    end
-
-    # `get_<f>` / `set_<f>!`: the expression emitter's own accessor `Expr`,
-    # printed, so a written file and an `@rust_crate` module define the same
-    # helpers (#647).
-    for (field_name, field_type) in info.fields
-        if field_is_accessible(info, field_name) || field_is_writable(info, field_name)
-            # At this emission's strictness: the expression emitter takes no
-            # keyword and reads `_ffi_strict()` (PR #527 review).
-            push!(lines, _emitted_source_statements(_with_emission_strict(
-                () -> _generate_crate_field_accessor(info, field_name, field_type), strict)))
-            push!(lines, "")
-        end
-    end
-
-    # Property access. The same split as `_generate_property_accessors`: a
-    # getter branch per readable field, a setter branch per writable one, and
-    # a write-only `#[pyo3(set)]` field is a property with no read (#307 review).
-    readable_fields = [(name, type) for (name, type) in info.fields if field_is_accessible(info, name)]
-    writable_fields = [(name, type) for (name, type) in info.fields if field_is_writable(info, name)]
-    property_fields = [(name, type) for (name, type) in info.fields
-                       if field_is_accessible(info, name) || field_is_writable(info, name)]
-
-    if !isempty(property_fields)
-        # Each property branch is its own call site and gets its own snapshot
-        # cache (#253). The `:prop` kind keeps it distinct from the accessor
-        # helper's, which both emitters build for the same symbol (#647).
-        for (field_name, _) in readable_fields
-            push!(lines, _target_cache_source(:prop, info.field_getters[field_name]))
-        end
-        for (field_name, _) in writable_fields
-            push!(lines, _target_cache_source(:prop, info.field_setters[field_name]))
-        end
-        push!(lines, "")
-        # getproperty
-        push!(lines, "function rustcall′Base.getproperty(rustcall′self::$struct_name, rustcall′field::rustcall′Base.Symbol)")
-        push!(lines, "    if rustcall′field === :ptr")
-        push!(lines, "        return rustcall′Base.getfield(rustcall′self, :ptr)")
-        push!(lines, "    end")
-        push!(lines, "    rustcall′RustCall._check_not_freed(rustcall′self, \"$struct_name\")")
-        for (field_name, field_type) in readable_fields
-            getter_fn = info.field_getters[field_name]
-            read = _crate_field_read_source(info, field_name, field_type, getter_fn,
-                                            "rustcall′Base.getfield(rustcall′self, :ptr)",
-                                            _target_cache_ref(:prop, getter_fn); strict = strict)
-            push!(lines, "    if rustcall′field === $(repr(Symbol(julia_field_name(field_name))))")
-            push!(lines, "        return $read")
-            push!(lines, "    end")
-        end
-        push!(lines, "    rustcall′Base.error(\"type $struct_name has no field \$rustcall′field\")")
-        push!(lines, "end")
-        push!(lines, "")
-
-        # setproperty!
-        push!(lines, "function rustcall′Base.setproperty!(rustcall′self::$struct_name, rustcall′field::rustcall′Base.Symbol, rustcall′value)")
-        push!(lines, "    if rustcall′field === :ptr")
-        push!(lines, "        rustcall′Base.error(\"cannot set internal field :ptr\")")
-        push!(lines, "    end")
-        push!(lines, "    rustcall′RustCall._check_not_freed(rustcall′self, \"$struct_name\")")
-        for (field_name, field_type) in writable_fields
-            setter_fn = info.field_setters[field_name]
-            write = _crate_field_write_source(info, field_name, field_type, setter_fn,
-                                              "rustcall′Base.getfield(rustcall′self, :ptr)", "rustcall′value",
-                                              _target_cache_ref(:prop, setter_fn); strict = strict)
-            push!(lines, "    if rustcall′field === $(repr(Symbol(julia_field_name(field_name))))")
-            push!(lines, "        $write")
-            push!(lines, "        return rustcall′value")
-            push!(lines, "    end")
-        end
-        push!(lines, "    rustcall′Base.error(\"type $struct_name has no field \$rustcall′field\")")
-        push!(lines, "end")
-        push!(lines, "")
-
-        # propertynames
-        field_syms = join([repr(Symbol(julia_field_name(name))) for (name, _) in property_fields], ", ")
-        push!(lines, "function rustcall′Base.propertynames(rustcall′self::$struct_name)")
-        push!(lines, "    ($field_syms,)")
-        push!(lines, "end")
-    end
-
-    return join(lines, "\n")
+    return _emitted_source_statements(_with_emission_strict(
+        () -> _generate_crate_struct_wrapper(info; colliding), strict))
 end
 
 """

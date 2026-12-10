@@ -472,7 +472,22 @@ function _generate_crate_struct_wrapper(info::RustStructInfo;
         push!(exprs, property_accessors)
     end
 
-    Expr(:block, exprs...)
+    return _drop_nothing_members!(Expr(:block, exprs...))
+end
+
+# A `$(cond ? nothing : quote ... end)` hole inside a `struct` body leaves the
+# value `nothing` there. Evaluated it is ignored; printed for a written file it
+# would read back as a field named `nothing` (#647). Drop it from every struct
+# body in `ex`.
+function _drop_nothing_members!(ex)
+    if ex isa Expr
+        if ex.head === :struct
+            body = ex.args[3]
+            filter!(x -> x !== nothing, body.args)
+        end
+        foreach(_drop_nothing_members!, ex.args)
+    end
+    return ex
 end
 
 _python_owned_handle(info::RustStructInfo) = info.python_owned_handle
@@ -584,67 +599,6 @@ function _crate_field_write(info::RustStructInfo, field_name::AbstractString,
             _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, rustcall′value), rustcall′channel, $name)
         end
     end
-end
-
-"""
-    _crate_field_write_source(info, field_name, field_type, setter_symbol, self_ptr, value; strict) -> String
-
-Source-text counterpart of `_crate_field_write` for the file emitter.
-"""
-function _crate_field_write_source(info::RustStructInfo, field_name::AbstractString,
-                                   field_type::AbstractString, setter_symbol::AbstractString,
-                                   self_ptr::String, value::String, cache::AbstractString;
-                                   strict::Symbol = _ffi_strict())
-    target = "(rustcall′fp, rustcall′channel) = _call_target($cache, \"$setter_symbol\")"
-    if get(info.field_abis, field_name, "") == "vec"
-        element_type = _emitted_type_source(ffi_type_expr(ffi_vec_element_type(get(info.field_vec_elements, field_name, ""))))
-        return "let rustcall′values = rustcall′Base.collect($element_type, $value), $target; " *
-               "rustcall′Base.GC.@preserve rustcall′values begin _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′Base.Cvoid, $self_ptr, rustcall′Base.pointer(rustcall′values), rustcall′Base.Csize_t(rustcall′Base.length(rustcall′values))), rustcall′channel, \"$setter_symbol\"); end; end"
-    end
-    c = _ffi_field_return(info, field_name, field_type)
-    if ffi_owned_string_return(c)
-        return "let rustcall′text = rustcall′RustCall.ffi_string_argument($value, \"value\", \"$setter_symbol\"), $target; " *
-               "rustcall′Base.GC.@preserve rustcall′text begin _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′Base.Cvoid, $self_ptr, rustcall′Base.pointer(rustcall′text), rustcall′Base.Csize_t(rustcall′Base.ncodeunits(rustcall′text))), rustcall′channel, \"$setter_symbol\"); end; end"
-    elseif ffi_borrowed_string_return(c)
-        return "let $target; _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′Base.Cvoid, $self_ptr, $value), rustcall′channel, \"$setter_symbol\"); end"
-    end
-    julia_type = _emitted_type(ffi_return_symbol_or_throw(field_type, get(info.field_abis, field_name, ""),
-                                            _ffi_field_context(info, field_name, field_type);
-                                            strict = strict,
-                                            position = _ffi_field_position(info, field_name)))
-    return "let rustcall′converted_value = rustcall′Base.convert($(_emitted_source(julia_type)), $value), $target; " *
-           "_guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′Base.Cvoid, $self_ptr, rustcall′converted_value), rustcall′channel, \"$setter_symbol\"); end"
-end
-
-"""
-    _crate_field_read_source(info, field_name, field_type, ptr_var, self_ptr) -> String
-
-Source-text counterpart of `_crate_field_read` for the file emitter.
-"""
-function _crate_field_read_source(info::RustStructInfo, field_name::AbstractString,
-                                  field_type::AbstractString, getter_symbol::AbstractString,
-                                  self_ptr::String, cache::AbstractString; strict::Symbol = _ffi_strict())
-    c = _ffi_field_return(info, field_name, field_type)
-    target = "(rustcall′fp, rustcall′channel) = _call_target($cache, \"$getter_symbol\")"
-    if ffi_owned_string_return(c)
-        # Getter and release function from one snapshot (#277).
-        return "let (rustcall′fp, rustcall′channel, rustcall′freep) = _call_target($cache, \"$getter_symbol\", \"$(c.free_symbol)\"); " *
-               "rustcall′raw = _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′RustCall.CRustString, $self_ptr), rustcall′channel, \"$getter_symbol\", rustcall′freep); " *
-               "rustcall′RustCall._take_owned_string(rustcall′raw, rustcall′freep); end"
-    elseif ffi_owned_vec_return(c)
-        element_type = _emitted_type_source(ffi_type_expr(c.surface_type.parameters[1]))
-        return "let (rustcall′fp, rustcall′channel, rustcall′freep, rustcall′alive) = _vec_target($cache, \"$getter_symbol\", \"$(c.free_symbol)\"); " *
-               "rustcall′raw = _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′RustCall.CRustVec, $self_ptr), rustcall′channel, \"$getter_symbol\"); " *
-               "rustcall′RustCall.RustVec{$element_type}(rustcall′raw.ptr, rustcall′raw.len, rustcall′raw.cap, (rustcall′freep, rustcall′alive)); end"
-    elseif ffi_borrowed_string_return(c)
-        return "let $target; rustcall′raw = _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, rustcall′RustCall.CRustStr, $self_ptr), rustcall′channel, \"$getter_symbol\"); " *
-               "rustcall′RustCall._crust_str_to_julia(rustcall′raw); end"
-    end
-    julia_type = _emitted_type(ffi_return_symbol_or_throw(field_type, get(info.field_abis, field_name, ""),
-                                            _ffi_field_context(info, field_name, field_type);
-                                            strict = strict,
-                                            position = _ffi_field_position(info, field_name)))
-    return "let $target; _guard_panic(rustcall′RustCall.call_rust_function(rustcall′fp, $(_emitted_source(julia_type)), $self_ptr), rustcall′channel, \"$getter_symbol\"); end"
 end
 
 """

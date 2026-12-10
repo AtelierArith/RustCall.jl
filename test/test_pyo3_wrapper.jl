@@ -717,7 +717,7 @@ const PYO3_MIXED_CRATE = joinpath(@__DIR__, "fixtures", "sample_crate_pyo3_mixed
         @test occursin("rustcall_Knob_set_gain", code)
         @test occursin("rustcall_Knob_get_level", code)
         @test !occursin("Knob_get_gain", code)
-        @test occursin("(:level, :gain,)", code)
+        @test occursin("(:level, :gain)", code)
 
         # In memory (`@rust_crate`).
         text = string(RustCall._generate_property_accessors(info))
