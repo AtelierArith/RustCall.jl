@@ -667,7 +667,10 @@ function _emit_struct_code(info::RustStructInfo; strict::Symbol = _ffi_strict(),
     # helpers (#647).
     for (field_name, field_type) in info.fields
         if field_is_accessible(info, field_name) || field_is_writable(info, field_name)
-            accessors = Base.remove_linenums!(_generate_crate_field_accessor(info, field_name, field_type))
+            # At this emission's strictness: the expression emitter takes no
+            # keyword and reads `_ffi_strict()` (PR #527 review).
+            accessors = Base.remove_linenums!(_with_emission_strict(
+                () -> _generate_crate_field_accessor(info, field_name, field_type), strict))
             for accessor in accessors.args, statement in Base.remove_linenums!(accessor).args
                 push!(lines, _emitted_source(statement))
             end
@@ -686,7 +689,7 @@ function _emit_struct_code(info::RustStructInfo; strict::Symbol = _ffi_strict(),
     if !isempty(property_fields)
         # Each property branch is its own call site and gets its own snapshot
         # cache (#253). The `:prop` kind keeps it distinct from the accessor
-        # helper's, which the expression emitter builds for the same symbol.
+        # helper's, which both emitters build for the same symbol (#647).
         for (field_name, _) in readable_fields
             push!(lines, _target_cache_source(:prop, info.field_getters[field_name]))
         end

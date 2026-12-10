@@ -47,6 +47,48 @@ _ca_accessor_names(text) =
         @test isempty(_bindings_surface_findings(modex))
     end
 
+    @testset "the printed accessors follow the emission's strictness" begin
+        # The expression emitter reads `_ffi_strict()`; printed for a written
+        # file, it must see `emit_crate_module_code(...; strict)`, not the
+        # global (#660 review). A field the contract does not describe threw
+        # under a global `:error` although the emission asked for `:none`.
+        lenient = RustCall.scan_crate(CA_SAMPLE_CRATE)
+        point = only(filter(s -> s.name == "Point", lenient.julia_structs))
+        i = findfirst(f -> f[1] == "x", point.fields)
+        point.fields[i] = ("x", "std::collections::HashMap<i32, i32>")
+        previous = RustCall.FFI_STRICT[]
+        try
+            RustCall.FFI_STRICT[] = :error
+            written = RustCall.emit_crate_module_code(lenient, "/tmp/libcrate_accessors.so"; strict = :none)
+            @test occursin("function get_x(", written)
+            @test_throws RustCall.RustError RustCall.emit_crate_module_code(
+                lenient, "/tmp/libcrate_accessors.so"; strict = :error)
+        finally
+            RustCall.FFI_STRICT[] = previous
+        end
+    end
+
+    @testset "String and Vec accessors stay within the bindings surface" begin
+        # `sample_crate` has scalar fields only; the PyO3 wrapper items have
+        # owned `String` and `Vec` fields, whose printed accessors reach
+        # `_take_owned_string`, `CRustString` and `CRustVec`.
+        path = joinpath(@__DIR__, "fixtures", "sample_crate_pyo3_only")
+        pinfo = RustCall.scan_crate(path)
+        cargo_toml = RustCall.parse_cargo_toml(joinpath(path, "Cargo.toml"))
+        sources = sort(RustCall.find_rust_sources(path))
+        lib_root, tree_files = RustCall._crate_scan_inputs(path, cargo_toml, sources)
+        source = RustCall.wrap_crate(tree_files; crate_name = pinfo.name, cfg = :lenient,
+                                     crate_root = lib_root, skip_unparsable = true)
+        functions, structs, _, _ = RustCall._pyo3_wrapper_items(source.manifest)
+        wrapped = RustCall.CrateInfo(pinfo.name, pinfo.path, pinfo.version, pinfo.dependencies,
+                                     functions, structs, pinfo.source_files)
+        written = RustCall.emit_crate_module_code(wrapped, "/tmp/libcrate_accessors_pyo3.so")
+        @test occursin("RustCall.RustVec{rustcall′Base.Int32}", written)
+        @test !isempty(_ca_accessor_names(written))
+        modex = only(filter(x -> x isa Expr && x.head === :module, Meta.parseall(written).args))
+        @test isempty(_bindings_surface_findings(modex))
+    end
+
     if !_CA_HAVE_CARGO || !RustCall.check_rustc_available()
         @test_skip "cargo/rustc not available, skipping the behavioural #647 accessor tests"
     else
