@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.8] - 2026-12-11
+
 ### Improved
 - A generated `#[julia]` function with scalar arguments and return no longer
   calls out of line for its cached call target: the cache hit of
@@ -15,6 +17,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slice already inlined it and are unchanged.
 
 ### Fixed
+- A generic `rust"""` function taking `Option<&str>` segfaulted: its wrapper
+  takes three slots and was passed two. It is now passed correctly, and an
+  argument kind the generic path cannot pass (a slice, `Option<T>`, a callback)
+  raises a `RustError` before Rust is called
+  ([#642](https://github.com/AtelierArith/RustCall.jl/issues/642)).
+- `@rust f(x) ≠ y` and the other Unicode comparisons (`≤ ≥ ≡ ≢`), and chained
+  comparisons such as `@rust 0 < f(x) <= 10`, compare the result of the call;
+  they were expanded as a call to a Rust function of the operator's name.
+  `@rust_crate`'s `name`, `submodule`, `release` and `cache` options resolve
+  in the caller's module
+  ([#644](https://github.com/AtelierArith/RustCall.jl/issues/644)).
+- A failed `rustc` / Cargo cfg probe is no longer cached for the session; the
+  default target is read from `rustc -vV` instead of a fixed table; and Cargo
+  keeps the environment RustToolChain gives it, so an artifact toolchain finds
+  its `rustc`
+  ([#649](https://github.com/AtelierArith/RustCall.jl/issues/649)).
+- A generic function can be instantiated at `Int128` / `UInt128`, and cache
+  metadata containing quotes, backslashes or control characters reads back
+  ([#646](https://github.com/AtelierArith/RustCall.jl/issues/646)).
+- A written file's `Result`-returning boxed constructor no longer inspects the
+  returned value after a Rust panic
+  ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
 - `// cargo-deps:` accepts hyphenated crate names (`num-traits="0.2"`, and the
   `{...}` form); they were dropped with a warning. Every `// cargo-deps:` line
   and every `//! ```cargo` block is parsed, matching what is stripped from the
@@ -41,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
 
 ### Changed
+- `@rust_crate` raises an `ArgumentError` for an unknown or malformed option
+  (`relase = false`), which it used to ignore silently
+  ([#644](https://github.com/AtelierArith/RustCall.jl/issues/644)).
 - `write_bindings_to_file` prints the expressions `@rust_crate` evaluates —
   prelude, `__init__`, target helpers, function, method, constructor and struct
   wrappers — instead of keeping a hand-written string copy of each, so the two
@@ -3583,7 +3610,8 @@ rebuilt and a file written by `write_bindings_to_file` must be regenerated.
 - Integration tests for Rust helpers library
 - Documentation examples tests
 
-[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.7...HEAD
+[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.8...HEAD
+[0.10.8]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.4...v0.10.5

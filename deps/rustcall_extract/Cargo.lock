@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "rustcall_extract"
-version = "0.10.7"
+version = "0.10.8"
 dependencies = [
  "rustcall_julia_core",
  "serde",
