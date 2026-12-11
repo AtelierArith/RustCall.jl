@@ -30,6 +30,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing from written files although both names were reserved and documented.
   The documentation spelled the setter `set_x`; it is `set_x!`
   ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
+- A PyO3 `PyResult<()>` wrapper returned its unit success as a bare
+  `nothing`, which an argument or crate item named `nothing` captured, in both
+  `@rust_crate` and written files
+  ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
+- A file written by `write_bindings_to_file` no longer spells a `Vec` field's
+  element type as a bare name (`Int32`) a crate item could capture, no longer
+  carries `#= <path> =#` line comments naming the machine that wrote it, and
+  honours `strict` for its field accessors instead of the global setting
+  ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
+
+### Changed
+- `write_bindings_to_file` prints the expressions `@rust_crate` evaluates —
+  prelude, `__init__`, target helpers, function, method, constructor and struct
+  wrappers — instead of keeping a hand-written string copy of each, so the two
+  cannot drift. The written text changes in spelling only (e.g.
+  `@__DIR__()`, `begin … end` blocks); the bindings format is unchanged
+  ([#647](https://github.com/AtelierArith/RustCall.jl/issues/647)).
 
 ## [0.10.7] - 2026-11-29
 
