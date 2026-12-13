@@ -20,6 +20,17 @@
     @test B.get(c) == Int32(101)
 end
 
+@testset "names(::CrateBindings) follows the wrapped module (#673)" begin
+    RustCall.check_rustc_available() || return
+    B = @rust_crate SAMPLE_CRATE_PATH name="SampleCrateNames673"
+
+    @test :add in Base.names(B)
+    @test :add in Base.names(B; all=true)
+    @test Set(Base.names(B)) == Set(propertynames(B))
+    @test Set(Base.names(B; all=true)) == Set(propertynames(B, true))
+    @test Base.names(B; all=true) == Base.names(B.module_ref; all=true)
+end
+
 @testset "the documented bindings format is the current one (#460 review)" begin
     # The user guide names the marker a freshly written file carries; a
     # MAJOR.MINOR release bump moves the constant and must update it (#489).

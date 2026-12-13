@@ -67,6 +67,9 @@ end
 
 Base.propertynames(bindings::CrateBindings, private::Bool=false) = names(getfield(bindings, :module_ref); all=private)
 
+Base.names(bindings::CrateBindings; all::Bool=false, imported::Bool=false) =
+    names(getfield(bindings, :module_ref); all=all, imported=imported)
+
 function (member::CrateBindingMember)(args...)
     bindings = getfield(member, :bindings)
     module_ref = getfield(bindings, :module_ref)
