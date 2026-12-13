@@ -257,9 +257,9 @@ impl Counter {
 !!! note "インラインのラッパーは impl の場所に生成"
     インラインも同じで、impl のモジュール内に生成するため、その場所だけから見える型をシグネチャに使えます（#342）。シンボルは対象構造体に従います。文字列バッファはメソッド専用（例：`Counter_label_RustCallOwnedString`）で、解放シンボルはマニフェストが指定します。ただし Julia へのバインドには型対応が必要なので、ローカルの型エイリアスを返す場合は対応する型を直接書いてください。
 
-### [free function の owned 戻り値](@id Owned-returns-from-free-functions)
+### [関数とメソッドの owned 戻り値](@id Owned-returns-from-functions-and-methods)
 
-free な `#[julia]` 関数は `#[julia]` 構造体を所有値として返せます。シグネチャだけでは所有・借用・値渡しを区別できないため、所有する型を注釈で示します。
+`#[julia]` 関数は `#[julia]` 構造体を所有値として返せます。シグネチャだけでは所有・借用・値渡しを区別できないため、所有する型を注釈で示します。
 
 ```rust
 #[julia]
@@ -276,6 +276,58 @@ pub fn origin() -> Point {
 ```
 
 Julia は Rust が所有する値の `Point` ハンドルを受け取り、ファイナライザが破棄します。注釈がないと `Point: not in the FFI contract` として拒否されます。`generate_crate_instances` のコンストラクタと `return_wrapper` メソッドも同じ注釈を生成します。
+
+注釈はメソッドと関連関数にも使えます。レシーバーは注釈に含めません。RustCall はメソッドがどの `#[julia]` 構造体に属するかを知っているため、注釈は**戻り値**を所有する型だけを示します。
+
+```rust
+#[julia]
+pub struct Parent {
+    n: i32,
+}
+
+#[julia]
+pub struct Child {
+    n: i32,
+}
+
+#[julia]
+impl Child {
+    #[julia]
+    pub fn new(n: i32) -> Self {
+        Self { n }
+    }
+}
+
+#[julia]
+impl Parent {
+    #[julia]
+    pub fn new(n: i32) -> Self {
+        Self { n }
+    }
+
+    #[julia]
+    #[rustcall_owned_return(Child)]
+    pub fn child(&self) -> Child {
+        Child { n: self.n }
+    }
+
+    #[julia]
+    #[rustcall_owned_return(Child)]
+    pub fn checked_child(&self) -> Result<Child, String> {
+        Ok(Child { n: self.n })
+    }
+
+    #[julia]
+    #[rustcall_owned_return(Child)]
+    pub fn build(n: i32) -> Child {
+        Child { n }
+    }
+}
+```
+
+`child(parent)` と `build(Parent, Int32(1))` は `Child` ハンドルを返し、`checked_child(parent)` は `RustResult{Child, String}` を返します。成功値は Julia が所有し、その finalizer が解放します。注釈は `#[julia]` 構造体の固有メソッドと関連関数で使え、クレートでもインラインブロックでも同じです。
+
+これは `#[julia]` 項目での指定です。`generate_crate_instances` の窓口は `owned_return` / `return_wrapper` という別の指定を使います（[生成する自由関数から所有権付きの値を返す](@ref Owned-returns-from-generated-functions)）。
 
 ### [モジュールの glob で取り込む借用対象](@id Borrowed-owners-imported-through-module-globs)
 
@@ -989,6 +1041,8 @@ Julia ラッパーが所有し、finalizer が Rust デストラクタを呼び�
 
 - 解放後のメソッド・フィールド操作は `RustError` です。インラインメソッドは他引数の準備や対象解決の前にレシーバーを検査し、解放済みを静的呼び出しと解釈しません。正当な静的メソッド・コンストラクタはインスタンスなしで使えます。
 - アンロードされたイメージへの解放呼び出しは行わず、意図的にリークさせて無効なコードへのジャンプを避けます。
+
+finalizer はオブジェクトを作ったスレッドに固定されません。`#[julia]` 構造体の Rust の値はどのスレッドでも安全に drop できる（`Send`）必要があります。`Rc<T>` やスレッド親和性のあるハンドルは該当せず、それらを保持する構造体はこの契約を満たしません。呼び出し元スレッドで解放したい場合は `finalize(obj)` を使えます。
 
 生ポインタを使う間はラッパーへの参照か `GC.@preserve` を保ちます。明示的な生ポインタの有効性・生存期間・別名参照は検査しません。割り当てたライブラリ自身で解放してください（[詳細](panics.md)）。
 

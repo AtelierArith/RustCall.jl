@@ -375,9 +375,9 @@ as a missing `mod` target elsewhere in the tree.
     but has no Julia wrapper until the alias is spelled as a type RustCall
     knows.
 
-### Owned returns from free functions
+### Owned returns from functions and methods
 
-A free `#[julia]` function can return an owned `#[julia]` struct. The signature
+A `#[julia]` function can return an owned `#[julia]` struct. The signature
 alone does not say whether the value is owned, borrowed or a plain value, so
 name the owner on the item:
 
@@ -400,6 +400,66 @@ drops it. Without the annotation the function is refused with `Point: not in
 the FFI contract`. The same annotation is emitted by
 [`generate_crate_instances`](#Explicit-instances-of-generic-types) for its
 constructors and `return_wrapper` methods.
+
+The annotation works on methods and associated functions too. The receiver is
+not part of the annotation: RustCall already knows which `#[julia]` struct owns
+the method, so the annotation names only the owner of the **returned** value.
+
+```rust
+#[julia]
+pub struct Parent {
+    n: i32,
+}
+
+#[julia]
+pub struct Child {
+    n: i32,
+}
+
+#[julia]
+impl Child {
+    #[julia]
+    pub fn new(n: i32) -> Self {
+        Self { n }
+    }
+}
+
+#[julia]
+impl Parent {
+    #[julia]
+    pub fn new(n: i32) -> Self {
+        Self { n }
+    }
+
+    #[julia]
+    #[rustcall_owned_return(Child)]
+    pub fn child(&self) -> Child {
+        Child { n: self.n }
+    }
+
+    #[julia]
+    #[rustcall_owned_return(Child)]
+    pub fn checked_child(&self) -> Result<Child, String> {
+        Ok(Child { n: self.n })
+    }
+
+    #[julia]
+    #[rustcall_owned_return(Child)]
+    pub fn build(n: i32) -> Child {
+        Child { n }
+    }
+}
+```
+
+`child(parent)` and `build(Parent, Int32(1))` return a `Child` handle, and
+`checked_child(parent)` returns a `RustResult{Child, String}`. The success
+value is owned by Julia and released by its finalizer. The annotation is
+accepted on an inherent method or associated function of a `#[julia]` struct,
+in a crate and in an inline block.
+
+This is the `#[julia]` item spelling. The `generate_crate_instances` facade
+has its own `owned_return` / `return_wrapper` specification; see
+[Owned returns from generated functions](#Owned-returns-from-generated-functions).
 
 ### Borrowed owners imported through module globs
 
@@ -1505,6 +1565,12 @@ resolves no symbol when it runs. Two consequences worth knowing:
   no-ops instead of calling into an image that is no longer mapped. That leaks
   those objects deliberately — a leak is preferable to a jump into freed text.
 
+The finalizer may run on a thread other than the one that created the object.
+A `#[julia]` struct's Rust value must therefore be safe to drop on any thread
+(`Send`); a value such as `Rc<T>` or a thread-affine handle is not, so a struct
+that owns one does not meet the contract. `finalize(obj)` releases the value on
+the calling thread when you need that.
+
 If you need a Rust object to outlive its Julia wrapper, keep a reference to the
 wrapper, or hold it inside `GC.@preserve` for the region where the raw pointer
 is used. Explicit raw-pointer arguments remain unchecked: callers must ensure
@@ -1938,7 +2004,7 @@ user supplies a `Cargo.toml` depending on the original crate and
 
 #### Owned returns from generated functions
 
-To return an [owned facade object](@ref "Owned returns from free functions"), add
+To return an [owned facade object](@ref "Owned returns from functions and methods"), add
 `owned_return` to the specification. With a `#[julia]` struct `Dd`
 declared in the facade, a function can pack two inputs into that object.
 

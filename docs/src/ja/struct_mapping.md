@@ -252,6 +252,8 @@ impl<T: Copy + std::ops::Add<Output = T>> Pair<T> {
 
 Julia の GC がラッパーを回収すると、対応する Rust のメモリも自動で解放します。
 
+finalizer はオブジェクトを作ったスレッドに固定されません。Rust の値はどのスレッドでも安全に drop できる（`Send`）必要があります。`Rc<T>` などの `!Send` 値を保持する構造体はこの契約を満たしません。詳細は[パニック・可視性・生存期間](panics.md)を参照してください。
+
 ## [メソッドのバインド](@id Method-Binding)
 
 インラインの `impl` 内の `pub fn` を自動でバインドします。
@@ -571,7 +573,7 @@ impl BankAccount {
 
 ### [現在の制約](@id Current-Limitations)
 
-入れ子の構造体、複雑なジェネリクス、構造体のライフタイム引数、トレイトの関連型には制約があります。
+入れ子の構造体、複雑なジェネリクス、呼び出しを越えて生きる借用（`'static` 引数・参照戻り値）、トレイトの関連型には制約があります。呼び出し内に収まる名前付きライフタイムは対応しています（[where 条件](@ref Where-predicates) と [レシーバー](@ref Receivers) を参照）。
 
 ### [回避方法](@id Workarounds)
 

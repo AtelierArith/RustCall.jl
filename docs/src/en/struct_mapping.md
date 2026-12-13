@@ -287,6 +287,11 @@ for `Pair{T}(...)` explicitly, naming the parameter it could not infer.
 
 Structs created with `#[derive(JuliaStruct)]` are automatically managed by Julia's garbage collector. When a Julia object is reclaimed, its corresponding Rust memory is automatically freed.
 
+The finalizer may run on a thread other than the one that created the object,
+so the Rust value must be safe to drop on any thread (`Send`). A struct that
+owns `Rc<T>` or another `!Send` value does not meet this contract; see
+[Panics, Visibility and Lifetime](panics.md) for the full rules.
+
 ## Method Binding
 
 All `pub fn` methods in `impl` blocks are automatically bound:
@@ -793,7 +798,10 @@ impl BankAccount {
 
 1. **Nested structs**: Nested structs are not yet fully supported
 2. **Complex generics**: Very complex generic constraints may not work
-3. **Lifetime parameters**: Lifetime parameters are not supported
+3. **Borrows that outlive the call**: `'static` borrows and returned references
+   are outside the FFI contract. Named lifetimes that end with the call are
+   supported; see [Where predicates](#Where-predicates) and
+   [Receivers](#Receivers).
 4. **Associated types**: Associated types in traits are not supported
 
 ### Workarounds
