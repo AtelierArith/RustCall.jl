@@ -262,6 +262,13 @@ The rules the finalizer follows, and why:
   the free get disabled in the first place.
 * **It cannot double-free.** The pointer is set to `C_NULL` *before* the call,
   so a second finalization is a no-op.
+* **It may run on a different thread.** A finalizer is not tied to the thread
+  that created the object, so the Rust value must be safe to drop from any
+  thread (`Send`). A `#[julia]` struct that owns `Rc<T>`, a thread-affine
+  handle, or another `!Send` value does not meet this contract; keep such a
+  value out of a `#[julia]` struct, or make its own `Drop` safe to run on any
+  thread. `finalize(obj)` runs on the calling thread, but it does not replace the
+  GC finalizer for an object that is never explicitly released.
 * **It cannot call into a closed library.** Closing an image flips its
   liveness flag, and a finalizer whose flag is `false` returns without calling.
   An object outliving its image is inert, not a jump into freed text. Merely
