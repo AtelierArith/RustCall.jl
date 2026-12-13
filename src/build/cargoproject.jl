@@ -184,39 +184,24 @@ format_dependency_line(DependencySpec("serde", version="1.0", features=["derive"
 function format_dependency_line(dep::DependencySpec)
     name = escape_toml_string(dep.name)
 
-    # Git dependency
+    # A version alongside git or path constrains the selected package (#675).
+    # Only a registry dependency needs the implicit wildcard.
+    fields = String[]
     if !isnothing(dep.git)
-        if !isempty(dep.features)
-            features_str = join(["\"$(escape_toml_string(f))\"" for f in dep.features], ", ")
-            return "$name = { git = \"$(escape_toml_string(dep.git))\", features = [$features_str] }"
-        else
-            return "$name = { git = \"$(escape_toml_string(dep.git))\" }"
-        end
+        push!(fields, "git = \"$(escape_toml_string(dep.git))\"")
+    elseif !isnothing(dep.path)
+        push!(fields, "path = \"$(escape_toml_string(dep.path))\"")
     end
-
-    # Path dependency
-    if !isnothing(dep.path)
-        if !isempty(dep.features)
-            features_str = join(["\"$(escape_toml_string(f))\"" for f in dep.features], ", ")
-            return "$name = { path = \"$(escape_toml_string(dep.path))\", features = [$features_str] }"
-        else
-            return "$name = { path = \"$(escape_toml_string(dep.path))\" }"
-        end
+    if isempty(fields) || !isnothing(dep.version)
+        version = escape_toml_string(something(dep.version, "*"))
+        isempty(fields) && isempty(dep.features) && return "$name = \"$version\""
+        push!(fields, "version = \"$version\"")
     end
-
-    # Version dependency with features
     if !isempty(dep.features)
-        features_str = join(["\"$(escape_toml_string(f))\"" for f in dep.features], ", ")
-        return "$name = { version = \"$(escape_toml_string(dep.version))\", features = [$features_str] }"
+        features = join(("\"$(escape_toml_string(f))\"" for f in dep.features), ", ")
+        push!(fields, "features = [$features]")
     end
-
-    # Simple version dependency
-    if !isnothing(dep.version)
-        return "$name = \"$(escape_toml_string(dep.version))\""
-    end
-
-    # No version specified (use latest)
-    return "$name = \"*\""
+    return "$name = { $(join(fields, ", ")) }"
 end
 
 """
@@ -284,7 +269,7 @@ function remove_dependency_comments(code::String)
     code = join(result_lines, '\n')
 
     # Remove // cargo-deps: ... lines
-    code = replace(code, r"//\s*cargo-deps:.*?(?:\n|$)" => "")
+    code = replace(code, _CARGO_DEPS_DIRECTIVE => "")
 
     # Clean up multiple consecutive blank lines
     code = replace(code, r"\n{3,}" => "\n\n")

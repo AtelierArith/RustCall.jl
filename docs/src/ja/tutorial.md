@@ -320,6 +320,12 @@ roll_die()
 
 `rustc` の代わりに Cargo が依存関係を取得してビルドします。最初はネットワーク接続が必要で時間がかかりますが、結果は保存されます。
 
+`// cargo-deps:` の文字列は TOML の書式で記述します。
+`demo = { path = 'C:\work\demo', version = "=1.0.0" }` のように
+シングルクォートで囲むと、バックスラッシュをそのまま書けます。
+`path` や `git` と一緒に `version` を指定すると、Cargo は指定先の
+クレートがバージョン条件を満たすか確認します。
+
 ## [手動で使う `extern "C"` と `@rust`](@id The-manual-way:-extern-"C"-and-@rust)
 
 `#[julia]` が自動化している従来の公開方法を直接使うこともできます。

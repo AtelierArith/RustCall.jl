@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Inline Cargo projects now enforce the version specified alongside a git
+  or path dependency. RustCall resolves those combinations again to avoid
+  reusing builds that skipped the check
+  ([#675](https://github.com/AtelierArith/RustCall.jl/issues/675)).
+- Single-line `// cargo-deps:` declarations decode TOML string escapes, and
+  an empty directive no longer swallows the next declaration
+  ([#676](https://github.com/AtelierArith/RustCall.jl/issues/676),
+  [#677](https://github.com/AtelierArith/RustCall.jl/issues/677)).
 - A numeric string in a compiler message could cause an overflow and hide
   the original error. `CompilationError` now preserves the diagnostic and
   shows the failure reason even when stderr is empty

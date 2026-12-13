@@ -374,6 +374,11 @@ RustCall then builds the block with `cargo` instead of plain `rustc`, which
 downloads and compiles the dependency. The first build needs network access
 and takes longer; the result is cached like any other block.
 
+In a `// cargo-deps:` entry, use TOML string syntax. Single quotes keep
+backslashes literal, as in `demo = { path = 'C:\work\demo', version = "=1.0.0" }`.
+When you specify a version with `path` or `git`, Cargo checks the package
+at that source against the requirement.
+
 ## The manual way: `extern "C"` and `@rust`
 
 `#[julia]` is a convenience over the classic way of exposing Rust to other

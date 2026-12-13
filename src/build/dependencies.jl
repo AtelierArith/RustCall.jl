@@ -230,6 +230,10 @@ function parse_toml_dependency(name::String, spec)
     end
 end
 
+# Extraction and removal must agree, including on empty directives. Horizontal
+# whitespace cannot consume the following line (#677).
+const _CARGO_DEPS_DIRECTIVE = r"//[ \t]*cargo-deps:([^\r\n]*)"
+
 """
     extract_cargo_deps_line(code::String) -> Union{String, Nothing}
 
@@ -248,10 +252,8 @@ dependency declared on a later line must be parsed too (#643).
   order, or `nothing` if there is none
 """
 function extract_cargo_deps_line(code::String)
-    # Pattern: // cargo-deps: ...
-    pattern = r"//\s*cargo-deps:\s*(.+?)(?:\n|$)"
     contents = String[]
-    for m in eachmatch(pattern, code)
+    for m in eachmatch(_CARGO_DEPS_DIRECTIVE, code)
         content = strip(m.captures[1])
         isempty(content) || push!(contents, String(content))
     end
@@ -320,31 +322,29 @@ Split cargo-deps line by commas, respecting braces and quotes.
 """
 function split_cargo_deps(line::String)
     parts = String[]
-    current = ""
+    start = firstindex(line)
     depth = 0
-    in_quote = false
-
-    for char in line
-        if char == '"' && iseven(_count_trailing_backslashes(current))
-            in_quote = !in_quote
-            current *= char
-        elseif char == '{' && !in_quote
+    delimiter = nothing
+    for i in eachindex(line)
+        c = line[i]
+        if delimiter !== nothing
+            if c == delimiter && (c != '"' ||
+                    iseven(_count_trailing_backslashes(SubString(line, start, prevind(line, i)))))
+                delimiter = nothing
+            end
+        elseif c == '"' || c == '\''
+            delimiter = c
+        elseif c == '{'
             depth += 1
-            current *= char
-        elseif char == '}' && !in_quote
+        elseif c == '}'
             depth -= 1
-            current *= char
-        elseif char == ',' && depth == 0 && !in_quote
-            push!(parts, strip(current))
-            current = ""
-        else
-            current *= char
+        elseif c == ',' && depth == 0
+            push!(parts, strip(SubString(line, start, prevind(line, i))))
+            start = nextind(line, i)
         end
     end
-
-    if !isempty(strip(current))
-        push!(parts, strip(current))
-    end
+    last_part = strip(SubString(line, start))
+    isempty(last_part) || push!(parts, last_part)
 
     parts
 end
@@ -362,59 +362,20 @@ Formats:
 (`num-traits`, `serde_json`), #643.
 """
 function parse_single_cargo_dep(part::String)
-    # Try simple format: name="version"
-    simple_pattern = r"^([A-Za-z0-9_-]+)\s*=\s*\"([^\"]+)\"$"
-    m = match(simple_pattern, part)
-    if !isnothing(m)
-        name = m.captures[1]
-        version = m.captures[2]
-        return DependencySpec(name, version=version)
-    end
-
-    # Try complex format: name={...}
-    complex_pattern = r"^([A-Za-z0-9_-]+)\s*=\s*\{(.+)\}$"
-    m = match(complex_pattern, part)
-    if !isnothing(m)
-        name = m.captures[1]
-        spec_str = m.captures[2]
-
-        # Parse the spec as key=value pairs
-        version = nothing
-        features = String[]
-        git = nothing
-        path = nothing
-
-        # Extract version
-        version_match = match(r"version\s*=\s*\"([^\"]+)\"", spec_str)
-        if !isnothing(version_match)
-            version = version_match.captures[1]
-        end
-
-        # Extract features
-        features_match = match(r"features\s*=\s*\[([^\]]*)\]", spec_str)
-        if !isnothing(features_match)
-            features_str = features_match.captures[1]
-            # Parse feature strings
-            for fm in eachmatch(r"\"([^\"]+)\"", features_str)
-                push!(features, fm.captures[1])
+    # Decode a single assignment with the same TOML rules as a fenced block.
+    # Scanning for individual keys lost escapes and could read text inside
+    # a quoted value as another field (#676).
+    m = match(r"^([A-Za-z0-9_-]+)\s*=", part)
+    if m !== nothing
+        name = String(m.captures[1])
+        doc = TOML.tryparse(part)
+        if doc isa AbstractDict && length(doc) == 1
+            spec = get(doc, name, nothing)
+            if spec isa Union{String, Dict}
+                return parse_toml_dependency(name, spec)
             end
         end
-
-        # Extract git
-        git_match = match(r"git\s*=\s*\"([^\"]+)\"", spec_str)
-        if !isnothing(git_match)
-            git = git_match.captures[1]
-        end
-
-        # Extract path
-        path_match = match(r"path\s*=\s*\"([^\"]+)\"", spec_str)
-        if !isnothing(path_match)
-            path = path_match.captures[1]
-        end
-
-        return DependencySpec(name, version=version, features=features, git=git, path=path)
     end
-
     @warn "Could not parse dependency: $part"
     return nothing
 end
