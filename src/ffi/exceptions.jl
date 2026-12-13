@@ -211,7 +211,8 @@ function _print_omitted_source_lines(io::IO, count::Int, max_digits::Int)
 end
 
 function Base.showerror(io::IO, e::CompilationError)
-    println(io, "CompilationError: Failed to compile Rust code")
+    message = isempty(strip(e.message)) ? "Failed to compile Rust code" : e.message
+    println(io, "CompilationError: $message")
     println(io, "")
 
     # Show file and line information if available
@@ -325,12 +326,14 @@ Extract line numbers from rustc error output.
 """
 function _extract_error_line_numbers_impl(stderr::String)
     line_numbers = Int[]
-    # Pattern: --> file.rs:42:5 or file.rs:42:5
-    line_pattern = r":(\d+):\d+"
-
-    for m in eachmatch(line_pattern, stderr)
-        line_num = parse(Int, m.captures[1])
-        push!(line_numbers, line_num)
+    # rustc echoes arbitrary message and source text. Only read coordinates
+    # from span markers or a standalone .rs location, including Windows paths.
+    location = r"(?m)^[ \t]*(?:(?:-->|:::)[ \t]+[^\r\n]+|(?:[A-Za-z]:)?[^:\r\n|]+\.rs):([0-9]+):[0-9]+[ \t]*\r?$"
+    for m in eachmatch(location, stderr)
+        line_num = tryparse(Int, m.captures[1])
+        if line_num !== nothing && line_num > 0
+            push!(line_numbers, line_num)
+        end
     end
 
     return unique(sort(line_numbers))
@@ -482,128 +485,61 @@ function Base.showerror(io::IO, e::DependencyResolutionError)
 end
 
 
+# The compiler context and the displayed summary count diagnostic headers.
+# Several diagnostics can share a span, and some have no span at all.
+function _rustc_diagnostic_kind(line::AbstractString)
+    text = strip(line)
+    if occursin(r"^error: aborting due to (?:[0-9]+ )?previous errors?(?:; [0-9]+ warnings? emitted)?$"i, text) ||
+       occursin(r"^warning: [0-9]+ warnings? emitted$"i, text)
+        return :summary
+    elseif occursin(r"^error(?:\[E[0-9]+\])?:"i, text)
+        return :error
+    elseif startswith(lowercase(text), "warning:")
+        return :warning
+    end
+    return :other
+end
+
 """
     format_rustc_error(stderr::String) -> String
 
-Format rustc error output to be more readable.
-Removes redundant information and highlights important parts.
-
-# Improvements
-- Better error line highlighting
-- Context-aware formatting
-- Suggestion extraction
+Highlight rustc diagnostics and summarize their counts.
 """
 function format_rustc_error(stderr::String)
-    lines = split(stderr, '\n')
     formatted_lines = String[]
-
-    i = 1
     error_count = 0
     warning_count = 0
 
-    while i <= length(lines)
-        line = lines[i]
-
-        # Skip empty lines at the beginning
-        if isempty(strip(line)) && isempty(formatted_lines)
-            i += 1
-            continue
-        end
-
-        # Highlight error messages (lines starting with "error:")
-        if startswith(lowercase(strip(line)), "error:")
+    for line in eachsplit(stderr, '\n')
+        text = lowercase(strip(line))
+        isempty(text) && isempty(formatted_lines) && continue
+        kind = _rustc_diagnostic_kind(line)
+        if kind === :error
             error_count += 1
             push!(formatted_lines, "❌ " * line)
-            i += 1
-            # Include the next few lines that might be part of the error message
-            while i <= length(lines) && (startswith(lines[i], "  ") || isempty(strip(lines[i])))
-                push!(formatted_lines, "   " * lines[i])
-                i += 1
-            end
-            continue
-        end
-
-        # Highlight warning messages
-        if startswith(lowercase(strip(line)), "warning:")
+        elseif kind === :warning
             warning_count += 1
             push!(formatted_lines, "⚠️  " * line)
-            i += 1
-            continue
-        end
-
-        # Highlight help messages with better formatting
-        if startswith(lowercase(strip(line)), "help:")
+        elseif startswith(text, "help:")
             push!(formatted_lines, "💡 " * line)
-            i += 1
-            # Include help message continuation
-            while i <= length(lines) && (startswith(lines[i], "  ") || isempty(strip(lines[i])))
-                push!(formatted_lines, "   " * lines[i])
-                i += 1
-            end
-            continue
-        end
-
-        # Include file location lines (lines with --> or ^) with better formatting
-        if occursin("-->", line)
-            # Extract line number if possible
-            push!(formatted_lines, "   " * line)
-            i += 1
-            # Include code context lines (lines with |)
-            while i <= length(lines) && (occursin("|", lines[i]) || occursin("^", lines[i]) ||
-                                         startswith(strip(lines[i]), "=") ||
-                                         (startswith(lines[i], " ") && !isempty(strip(lines[i]))))
-                push!(formatted_lines, "   " * lines[i])
-                i += 1
-            end
-            continue
-        end
-
-        # Highlight error location markers (^)
-        if occursin("^", line)
-            push!(formatted_lines, "   " * line)
-            i += 1
-            continue
-        end
-
-        # Include note messages
-        if startswith(lowercase(strip(line)), "note:")
+        elseif startswith(text, "note:")
             push!(formatted_lines, "ℹ️  " * line)
-            i += 1
-            # Include note continuation
-            while i <= length(lines) && (startswith(lines[i], "  ") || isempty(strip(lines[i])))
-                push!(formatted_lines, "   " * lines[i])
-                i += 1
-            end
+        elseif occursin(r"^\s*(?:Compiling|Finished|Running|Checking|Documenting)\s", line)
             continue
+        elseif occursin("-->", line) || occursin("|", line) || occursin("^", line)
+            push!(formatted_lines, "   " * line)
+        else
+            push!(formatted_lines, line)
         end
-
-        # Skip verbose compiler output
-        if occursin("Compiling", line) || occursin("Finished", line) || occursin("Running", line) ||
-           occursin("Checking", line) || occursin("Documenting", line)
-            i += 1
-            continue
-        end
-
-        # Include other lines (might be important)
-        push!(formatted_lines, line)
-        i += 1
     end
 
-    # Add summary if multiple errors/warnings
     if error_count > 1 || warning_count > 0
         summary = String[]
-        if error_count > 1
-            push!(summary, "$error_count errors found")
-        end
-        if warning_count > 0
-            push!(summary, "$warning_count warnings")
-        end
-        if !isempty(summary)
-            push!(formatted_lines, "")
-            push!(formatted_lines, "Summary: " * join(summary, ", "))
-        end
+        error_count > 0 && push!(summary, error_count == 1 ? "1 error found" : "$error_count errors found")
+        warning_count > 0 && push!(summary, warning_count == 1 ? "1 warning" : "$warning_count warnings")
+        push!(formatted_lines, "")
+        push!(formatted_lines, "Summary: " * join(summary, ", "))
     end
-
     return join(formatted_lines, '\n')
 end
 
