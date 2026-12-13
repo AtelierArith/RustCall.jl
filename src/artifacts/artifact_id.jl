@@ -399,7 +399,11 @@ function artifact_dependency_strings(deps)::Vector{String}
             git = hasproperty(d, :git) ? getproperty(d, :git) : nothing
             path = hasproperty(d, :path) ? getproperty(d, :path) : nothing
             feats = hasproperty(d, :features) ? collect(String.(getproperty(d, :features))) : String[]
-            _netstring!(io, "dep")
+            # Older manifests dropped version requirements for path and git
+            # sources even though their keys included the requirement. Keep
+            # those unchecked resolutions and builds out of this cache (#675).
+            constrained = version !== nothing && (git !== nothing || path !== nothing)
+            _netstring!(io, constrained ? "versioned-source" : "dep")
             _netstring!(io, string(getproperty(d, :name)))
             _netstring!(io, version === nothing ? "" : string(version))
             _netstrings!(io, sort(feats))

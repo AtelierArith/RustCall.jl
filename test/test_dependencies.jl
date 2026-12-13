@@ -3,6 +3,7 @@
 
 using RustCall
 using Test
+using TOML
 
 @testset "Dependency Parsing" begin
 
@@ -322,5 +323,84 @@ using Test
         @test isempty(RustCall.parse_dependencies_from_code(String(clean)))
         @test !RustCall.has_dependencies(String(clean))
         @test occursin("two_lines", clean)
+    end
+end
+
+@testset "Inline Cargo declarations" begin
+    @testset "Constrained sources retain versions and features" begin
+        for (key, value) in (("git", "https://example.org/demo.git"), ("path", "../demo"))
+            for features in ("", ", features = [\"fast\"]")
+                code = "// cargo-deps: demo = { $key = \"$value\", version = \"=1.2.3\"$features }"
+                deps = RustCall.parse_dependencies_from_code(code)
+                manifest = RustCall.generate_cargo_toml("probe", deps, "2021")
+                spec = TOML.parse(manifest)["dependencies"]["demo"]
+                @test get(spec, "version", nothing) == "=1.2.3"
+                @test spec[key] == value
+                @test get(spec, "features", []) == (isempty(features) ? [] : ["fast"])
+            end
+        end
+    end
+
+    @testset "Offline Cargo checks the local version" begin
+        mktempdir() do root
+            local_dir = joinpath(root, "local")
+            mkpath(joinpath(local_dir, "src"))
+            write(joinpath(local_dir, "Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n")
+            touch(joinpath(local_dir, "src", "lib.rs"))
+            for version in ("=1.0.0", "=2.0.0")
+                dep = RustCall.DependencySpec("demo", version=version, path=local_dir)
+                project = RustCall.create_cargo_project("probe", [dep]; path=joinpath(root, "v" * version))
+                manifest = joinpath(project.path, "Cargo.toml")
+                cmd = `$(RustCall.cargo()) generate-lockfile --offline --manifest-path $manifest`
+                err = IOBuffer()
+                @test success(pipeline(cmd; stderr=err)) == (version == "=1.0.0")
+                if version == "=2.0.0"
+                    @test occursin("demo", String(take!(err)))
+                end
+            end
+        end
+    end
+
+    @testset "Only constrained source identities change" begin
+        identity_of(; kwargs...) = only(RustCall.artifact_dependency_strings(
+            [RustCall.DependencySpec("demo"; kwargs...)]))
+        git = "https://example.org/git"
+        @test startswith(identity_of(path=joinpath(@__DIR__, "fixtures", "sample_crate"), version="1"),
+                         "16:versioned-source,")
+        @test identity_of(; git, version="1") != "3:dep,4:demo,1:1,1:0,23:https://example.org/git,0:,"
+        @test identity_of(; git) == "3:dep,4:demo,0:,1:0,23:https://example.org/git,0:,"
+        @test identity_of(version="1") == "3:dep,4:demo,1:1,1:0,0:,0:,"
+    end
+
+    @testset "Quoted fields round trip through both declaration formats" begin
+        literal = raw"""// cargo-deps: demo={path='C:\work\},foo'}, other="1" """
+        deps = RustCall.parse_dependencies_from_code(literal)
+        @test sort([d.name for d in deps]) == ["demo", "other"]
+        @test only(filter(d -> d.name == "demo", deps)).path == raw"C:\work\},foo"
+        for path in ("C:\\work\\demo", "a\",b}c", "例, {dir}")
+            entry = "demo = { path = \"$(RustCall.escape_toml_string(path))\", features = [\"fast\"] }"
+            line = "// cargo-deps: $entry, other = \"1\""
+            block = "//! ```cargo\n//! [dependencies]\n//! $entry\n//! other = \"1\"\n//! ```"
+            for code in (line, block)
+                deps = RustCall.parse_dependencies_from_code(code)
+                @test sort([d.name for d in deps]) == ["demo", "other"]
+                manifest = RustCall.generate_cargo_toml("probe", deps, "2021")
+                @test TOML.parse(manifest)["dependencies"]["demo"] ==
+                      Dict("path" => path, "features" => ["fast"])
+            end
+        end
+    end
+
+    @testset "Blank directives stay on their own line" begin
+        for newline in ("\n", "\r\n")
+            blank = "// cargo-deps: \t" * newline
+            code = blank * "// cargo-deps: demo=\"1\"" * newline * "fn f() {}"
+            @test RustCall.extract_cargo_deps_line(code) == "demo=\"1\""
+            @test !RustCall.has_dependencies(blank * "fn f() {}")
+            @test RustCall.remove_dependency_comments(code) == "fn f() {}"
+            split_marker = "//" * newline * "cargo-deps: demo=\"1\""
+            @test !RustCall.has_dependencies(split_marker)
+            @test RustCall.remove_dependency_comments(split_marker) == split_marker
+        end
     end
 end
