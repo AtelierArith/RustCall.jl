@@ -366,7 +366,8 @@ function _compile_rust_to_shared_lib(code::String, compiler::RustCompiler,
                         "tmp_dir" => tmp_dir,
                         "rs_file" => rs_file,
                         "lib_file" => lib_file,
-                        "error_count" => length(error_lines),
+                        "error_count" => count(line -> _rustc_diagnostic_kind(line) === :error,
+                                               eachsplit(stderr_str, '\n')),
                         "debug_mode" => compiler.debug_mode
                     )
 

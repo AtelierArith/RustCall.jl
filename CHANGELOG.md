@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A numeric string in a compiler message could cause an overflow and hide
+  the original error. `CompilationError` now preserves the diagnostic and
+  shows the failure reason even when stderr is empty
+  ([#667](https://github.com/AtelierArith/RustCall.jl/issues/667),
+  [#668](https://github.com/AtelierArith/RustCall.jl/issues/668)).
+- The compiler error count includes coded diagnostics and separate errors
+  on the same line, and excludes rustc's closing summary
+  ([#669](https://github.com/AtelierArith/RustCall.jl/issues/669)).
+
 ## [0.10.8] - 2026-12-11
 
 ### Improved

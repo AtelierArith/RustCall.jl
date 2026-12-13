@@ -4,6 +4,58 @@ using RustCall
 using Test
 
 @testset "Error Handling Enhancements" begin
+    @testset "Locations ignore message text and overflowing lines" begin
+        huge = repeat("9", 30)
+        stderr = """
+        error: bad:2:3
+        error: see file.rs:3:4
+         --> C:\\my project\\例.rs:8:4
+          8 | bad:1:2
+         ::: other.rs:$huge:1
+        other.rs:5:1
+        """
+        @test RustCall._extract_error_line_numbers(stderr) == [5, 8]
+        e = RustCall.CompilationError("failed", stderr, "source", "rustc")
+        @test occursin("bad:2:3", sprint(showerror, e))
+    end
+
+    @testset "Compilation failure message without stderr" begin
+        render(msg) = sprint(showerror, RustCall.CompilationError(msg, "", "", "rustc"))
+        @test occursin("compiler unavailable", render("compiler unavailable"))
+        @test occursin("Failed to compile Rust code", render(""))
+    end
+
+    @testset "Diagnostic counts exclude rustc summaries" begin
+        stderr = """
+        error: custom
+        error[E0308]: mismatched types
+        error[E0425]: cannot find value
+        warning: unused variable
+        error: aborting due to 3 previous errors; 1 warning emitted
+        warning: 1 warning emitted
+        """
+        formatted = RustCall.format_rustc_error(stderr)
+        @test occursin("❌ error[E0308]", formatted)
+        @test endswith(formatted, "Summary: 3 errors found, 1 warning")
+        @test occursin("aborting due to", formatted)
+    end
+
+    @testset "Compiler preserves stderr and counts errors sharing one line" begin
+        source = """compile_error!("bad:999999999999999999999999:2"); compile_error!("second");"""
+        e = try
+            RustCall.compile_rust_to_shared_lib(source)
+        catch err
+            err
+        end
+        @test e isa RustCall.CompilationError
+        if e isa RustCall.CompilationError
+            @test occursin("error: bad:999999999999999999999999:2", e.raw_stderr)
+            @test occursin("error: second", sprint(showerror, e))
+            @test e.line_number == 1
+            @test get(e.context, "error_count", nothing) == 2
+        end
+    end
+
     @testset "format_rustc_error improvements" begin
         # Test error highlighting
         stderr = """
