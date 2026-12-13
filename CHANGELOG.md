@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.9] - 2026-12-13
+
+### Added
+- `names(bindings)` on a `CrateBindings` object lists names from the wrapped
+  module and accepts the `all` and `imported` keywords
+  ([#673](https://github.com/AtelierArith/RustCall.jl/issues/673)).
+
+### Documentation
+- The binding guides explain when to use `#[rustcall_owned_return]` on methods
+  and associated functions, which lifetime annotations work across the FFI
+  boundary, and why Rust values held by Julia finalizers must be safe to drop
+  on any thread
+  ([#678](https://github.com/AtelierArith/RustCall.jl/pull/678)).
+
 ### Fixed
 - Inline Cargo projects now enforce the version specified alongside a git
   or path dependency. RustCall resolves those combinations again to avoid
@@ -3628,7 +3642,8 @@ rebuilt and a file written by `write_bindings_to_file` must be regenerated.
 - Integration tests for Rust helpers library
 - Documentation examples tests
 
-[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.8...HEAD
+[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.9...HEAD
+[0.10.9]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.8...v0.10.9
 [0.10.8]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.5...v0.10.6
