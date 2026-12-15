@@ -576,8 +576,11 @@ end
     # Every source file, however deep: `src/` has subdirectories since #534,
     # and a top-level `readdir` saw only two files of the tree (#545).
     sources = _state_source_files(dirname(pathof(RustCall)))
-    for file in ("loading/loadpolicy.jl", "loading/state.jl", "ffi/structs.jl",
-                 "crate_bindings/crate_runtime.jl", "pyo3/pyo3_host.jl", "RustCall.jl")
+    for file in ("loading/loadpolicy.jl", "loading/policy_types.jl",
+                 "loading/crate_generation.jl", "loading/generation_leases.jl",
+                 "loading/state.jl", "ffi/structs.jl", "ffi/boundary_collector.jl",
+                 "ffi/by_value.jl", "crate_bindings/crate_runtime.jl",
+                 "pyo3/pyo3_host.jl", "pyo3/pyo3_wrapper.jl", "RustCall.jl")
         # Segment by segment, so the separator is the platform's, as walkdir's.
         @test joinpath(dirname(pathof(RustCall)), split(file, '/')...) in sources
     end
