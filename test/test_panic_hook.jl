@@ -86,7 +86,7 @@ pub fn hook_probe_two(n: i32) -> i32 {
         # (#388 review).
         @test !any(name -> occursin("quiet_panic_hook", name),
                    string.(fieldnames(RustCall.LoadPolicy)))
-        loadpolicy = read(joinpath(dirname(@__DIR__), "src", "loading", "loadpolicy.jl"), String)
+        loadpolicy = read_source_tree(joinpath(dirname(@__DIR__), "src", "loading", "loadpolicy.jl"))
         @test occursin("Libdl.dlsym(handle, QUIET_PANIC_INSTALL_SYMBOL", loadpolicy)
         # Nothing is installed into, or removed from, a handle that has no such
         # symbol.
