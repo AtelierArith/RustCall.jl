@@ -5,9 +5,13 @@ PyO3 拡張の `#[pyfunction]` / `#[pymethods]` を Julia から呼ぶラッパ�
 
 ## [PyO3 ラッパークレート（`src/pyo3/pyo3.jl`）](@id PyO3-wrapper-crates-(src/pyo3/pyo3.jl))
 
+`src/pyo3/pyo3.jl` が下記の部品を `RustCall` モジュールへ読み込みます。
+
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "pyo3", "pyo3.jl")]
+Pages = [joinpath("src", "pyo3", file) for file in (
+    "pyo3_report.jl", "pyo3_link_plan.jl", "pyo3_wrapper.jl",
+)]
 ```
 
 ## [Python ホスト経路（`src/pyo3/pyo3_host.jl`）](@id The-Python-host-path-(src/pyo3/pyo3_host.jl))

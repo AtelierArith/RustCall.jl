@@ -167,7 +167,7 @@ include("crate_build_paths_package_relative.jl")
         # from outside; the source is where it can be asserted. The builds,
         # whose failures do surface, are checked by behaviour below.
         # Line endings normalised: a Windows checkout may have CRLF.
-        source(file) = replace(read(_test_source_path(file), String), "\r\n" => "\n")
+        source(file) = replace(read_source_tree(_test_source_path(file)), "\r\n" => "\n")
         pyo3_src = source("pyo3.jl")
         manifest_src = source("manifest.jl")
         # The text of one top-level function, from its signature to the first

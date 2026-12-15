@@ -13,6 +13,7 @@ using RustCall
 # `Cargo.lock`: no flavour passes `--locked`, and Cargo writes that file beside
 # the manifest when it is missing or stale (docs/src/en/integration_guide.md).
 
+include("source_helpers.jl")
 include(joinpath(@__DIR__, "pyo3_wrapper_helpers.jl"))
 
 if Base.find_package("PythonCall") !== nothing
@@ -128,7 +129,7 @@ end
             # So must the generated wrapper's package name, which Cargo puts
             # in `build/<package>-<16>/` for the wrapper's own build script.
             @test occursin("with_short_name(target, key; prefix = \"rustcall_wrapper_\")",
-                           read(joinpath(pkgdir(RustCall), "src", "pyo3", "pyo3.jl"), String))
+                           read_source_tree(_test_source_path("pyo3.jl")))
             @test length(RustCall.short_name("f"^64; prefix = "rustcall_wrapper_")) ==
                   length("rustcall_wrapper_") + RustCall.ARTIFACT_SHORT_ID_LEN
 
