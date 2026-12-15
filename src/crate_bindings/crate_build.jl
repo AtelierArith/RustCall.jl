@@ -54,51 +54,6 @@ function _cache_built_library(cache_key::String, built::String, cache_enabled::B
 end
 
 """
-    _plain_crate_build_env() -> Vector{Pair{String, String}}
-
-The environment a **plain** `@rust_crate` build (no PyO3 wrapper) is keyed by:
-`artifact_build_env()` — the #282 allowlist, `PYO3_*` included by prefix — plus
-the *contents* of `PYO3_CONFIG_FILE` when it is set. The allowlist records that
-variable's value, which is a path; a crate that depends on pyo3 and takes this
-path (a `cdylib` exposing `#[julia]` items, say) reads the file itself at build
-time, so an edit to it — another Python version, ABI or library directory — is
-a different binary under the same path. The wrapper path already hashes the
-contents (`_pyo3_wrapper_build_env`); without this the plain key did not, and
-`get_cargo_cached_library` answered the edited configuration with the old
-library (#339 review).
-
-**Neither depends on the dependency graph**, deliberately. Cargo hands every
-ambient variable to every build script, and a crate's own `build.rs` may read
-`PYO3_PYTHON`, or open the file `PYO3_CONFIG_FILE` names, without depending on
-pyo3 — which crates are in the graph proves nothing about what a script reads.
-So the value is an input of every build (the #282 contract) and so are the
-contents of the file it names, as `.cargo/config.toml`'s are: the price is a
-spare rebuild when Python is configured for another package while this
-variable is set and its file edited, and the alternative — a gate on pyo3
-being in the graph — was a stale library for the crate that read the file
-anyway (#339 review; an earlier round of this PR tried the gate and reverted
-it).
-"""
-_plain_crate_build_env() = _plain_crate_build_env(BuildEnvSnapshot())
-
-function _plain_crate_build_env(snapshot::BuildEnvSnapshot)
-    build_env = artifact_build_env(; env = snapshot_env(snapshot))
-    digest = _pyo3_config_file_digest(snapshot)
-    isempty(digest) || push!(build_env, "pyo3-config-file-digest" => digest)
-    # And the interpreter pyo3's build script would configure the library for
-    # — under the names the wrapper's identity uses for its own
-    # (`_pyo3_wrapper_build_env`), since it is the same fact about the same
-    # Python. Empty, and absent, when pyo3's configuration names the library
-    # directory and no interpreter is consulted (#339 review).
-    interpreter, fingerprint = _pyo3_build_interpreter(snapshot)
-    if !isempty(interpreter)
-        push!(build_env, "rustcall-pyo3-python" => interpreter)
-        push!(build_env, "rustcall-pyo3-python-config" => fingerprint)
-    end
-    return build_env
-end
-
-"""
     generate_bindings(crate_path::String; kwargs...) -> Expr
 
 Generate Julia bindings for an external Rust crate.

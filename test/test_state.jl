@@ -576,8 +576,8 @@ end
     # Every source file, however deep: `src/` has subdirectories since #534,
     # and a top-level `readdir` saw only two files of the tree (#545).
     sources = _state_source_files(dirname(pathof(RustCall)))
-    for file in ("loading/loadpolicy.jl", "ffi/structs.jl", "crate_bindings/crate_runtime.jl",
-                 "pyo3/pyo3_host.jl", "RustCall.jl")
+    for file in ("loading/loadpolicy.jl", "loading/state.jl", "ffi/structs.jl",
+                 "crate_bindings/crate_runtime.jl", "pyo3/pyo3_host.jl", "RustCall.jl")
         # Segment by segment, so the separator is the platform's, as walkdir's.
         @test joinpath(dirname(pathof(RustCall)), split(file, '/')...) in sources
     end
@@ -716,7 +716,7 @@ end
         :OWNED_HANDLES, :PRELOADED_LIBRARIES, :HANDLE_ONLY_ALIVE, :DEFERRED_DROPS,
         :_ARTIFACT_COMPILER_IDENTITY,
     )
-    source = read(joinpath(dirname(pathof(RustCall)), "RustCall.jl"), String)
+    source = read(joinpath(dirname(pathof(RustCall)), "loading", "state.jl"), String)
     for name in registry_views
         @test isdefined(RustCall, name)
         @test getfield(RustCall, name) isa RustCall.StateView

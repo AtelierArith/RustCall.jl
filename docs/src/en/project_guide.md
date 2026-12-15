@@ -20,12 +20,14 @@ implementation is grouped by subsystem:
 
 - `src/artifacts/`: artifact identity, cache records, and build environment snapshots.
 - `src/build/`: rustc, Cargo projects, dependency inspection, and diagnostics.
-- `src/ffi/`: FFI types, conversion rules, ownership, and wrapper code generation.
-- `src/loading/`: library loading, registry state, and hot reload.
-- `src/macros/`: Rust string and call macros, generics, manifest integration, and precompile workloads.
-- `src/crate_bindings/`: the `@rust_crate` composition root and its scanning, build, emitter, and runtime components.
+- `src/extractor/`: FFI manifest consumption (`rustcall-extract` CLI), inline expansion, and generic specialization.
+- `src/ffi/`: FFI types, conversion rules, Rust-to-Julia item naming (`julia_names.jl`), ownership, numeric buffers, and wrapper code generation.
+- `src/loading/`: state container (`state.jl`, `state_filter.jl`), library loading, module state, and hot reload.
+- `src/macros/`: Rust string and call macros, generics, and `#[julia]` function wrappers.
+- `src/crate_bindings/`: the `@rust_crate` composition root and its scanning, build, emitter, runtime, and generic-instance components.
 - `src/pyo3/`: PyO3 wrapper planning and Python host integration.
 - `src/native_layout.jl`: the shared build-layout policy included by `src/RustCall.jl` and `deps/build.jl`.
+- `src/precompile.jl`: package-image precompile workloads (`__init__` helper-load and crate scan/hash paths).
 
 All implementation files still define bindings in `RustCall`; the folders do
 not introduce nested modules. Source-level checks follow literal includes from
@@ -50,6 +52,7 @@ format.
 | `crate_runtime.jl` | Runtime binding proxies, dynamic loading, and `@rust_crate` |
 | `crate_write.jl` | Persisted bindings build and library placement |
 | `crate_module_source.jl` | Source-text module and wrapper emission for persisted bindings |
+| `instances.jl` | Concrete `#[julia]` Rust wrapper source for a dependency's generics |
 
 Both emitters use the same layout, build record, field plans, and payload
 plans. Keep shared decisions there when changing generation. Source-level tests

@@ -673,7 +673,7 @@ end
                 Regex("_\\\$\\($item\\.name\\)")]
     offenders = String[]
     for file in ("pyo3/pyo3_host.jl", "crate_bindings/crate_bindings.jl", "ffi/structs.jl",
-                 "macros/julia_functions.jl", "macros/ruststr.jl", "macros/julia_names.jl")
+                 "macros/julia_functions.jl", "macros/ruststr.jl", "ffi/julia_names.jl")
         for (n, line) in enumerate(eachline(IOBuffer(read_source_tree(_test_source_path(file)))))
             startswith(lstrip(line), "#") && continue
             # The crate's own package name, not an item's.

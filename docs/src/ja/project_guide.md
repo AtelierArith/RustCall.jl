@@ -18,12 +18,14 @@
 
 - `artifacts/`：識別・キャッシュ・環境スナップショット。
 - `build/`：rustc / Cargo・依存・診断。
-- `ffi/`：型・変換・所有権・生成。
-- `loading/`：ライブラリ・状態・再読み込み。
-- `macros/`：文字列・呼び出し・ジェネリクス・マニフェスト・プリコンパイル。
-- `crate_bindings/`：外部クレートの各部品の統合。
+- `extractor/`：FFI マニフェスト（`rustcall-extract` CLI）・インライン展開・ジェネリクス特殊化。
+- `ffi/`：型・変換・Julia 名付け（`julia_names.jl`）・所有権・数値バッファ・生成。
+- `loading/`：状態コンテナ（`state.jl`、`state_filter.jl`）・ライブラリ・モジュール状態・再読み込み。
+- `macros/`：文字列・呼び出し・ジェネリクス・`#[julia]` 関数ラッパー。
+- `crate_bindings/`：外部クレートの各部品とジェネリックインスタンス生成の統合。
 - `pyo3/`：ラッパー計画・Python ホスト。
 - `native_layout.jl`：本体と build.jl が共有する配置規則。
+- `precompile.jl`：パッケージイメージのプリコンパイルワークロード。
 
 ソース検査は `test/source_helpers.jl` で統合元から literal include を追い、部品移動で対象を狭めません。
 
@@ -42,6 +44,7 @@
 | crate_runtime.jl | プロキシ・動的ロード・マクロ |
 | crate_write.jl | 保存ビルド・ライブラリ配置 |
 | crate_module_source.jl | 保存用のソース生成 |
+| instances.jl | 依存クレートのジェネリクス向け具象 `#[julia]` ラッパー生成 |
 
 式とソースの両生成器で判断を共有し、ソース検査はこの配下を include から追います。
 

@@ -17,6 +17,13 @@ Modules = [RustCall]
 Pages = [joinpath("src", "ffi", "memory.jl")]
 ```
 
+## [数値バッファ（`src/ffi/numeric_buffer.jl`）](@id Numeric-buffers-(src/ffi/numeric_buffer.jl))
+
+```@autodocs
+Modules = [RustCall]
+Pages = [joinpath("src", "ffi", "numeric_buffer.jl")]
+```
+
 ## [`#[julia]` 構造体（`src/ffi/structs.jl`）](@id [julia]-structs-(src/ffi/structs.jl))
 
 ```@autodocs

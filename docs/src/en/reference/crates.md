@@ -23,6 +23,7 @@ Pages = [joinpath("src", "crate_bindings", file) for file in (
     "crate_scan.jl", "crate_build_env.jl", "crate_module_expr.jl",
     "crate_layout.jl", "crate_wrappers_expr.jl", "crate_build.jl",
     "crate_runtime.jl", "crate_write.jl", "crate_module_source.jl",
+    "instances.jl",
 )]
 ```
 

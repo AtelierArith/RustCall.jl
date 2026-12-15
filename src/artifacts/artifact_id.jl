@@ -252,15 +252,6 @@ function _netstring!(io::IO, s::AbstractString)
     return nothing
 end
 
-# Same framing for raw bytes (file contents), which need not be valid UTF-8.
-function _netstring_bytes!(io::IO, bytes::AbstractVector{UInt8})
-    print(io, length(bytes))
-    write(io, UInt8(':'))
-    write(io, bytes)
-    write(io, UInt8(','))
-    return nothing
-end
-
 function _netstrings!(io::IO, xs::Vector{String})
     _netstring!(io, string(length(xs)))
     for x in xs
@@ -522,7 +513,7 @@ const _ARTIFACT_DIGEST_LOCK = ReentrantLock()
 # canonical crate dir => (manifest stamps of every crate in the graph,
 #                          (strategy, dirs))
 # The stamps are typed as `_graph_stamps` returns them rather than as `Any`: a
-# concrete value type is what lets `src/macros/precompile.jl` derive the registry's
+# concrete value type is what lets `src/precompile.jl` derive the registry's
 # `setindex!` directive, and this write is on the first crate scan (#449).
 const _PATH_DEP_GRAPH_CACHE = _state_view(:path_dep_graph_cache,
     Dict{String, Tuple{Vector{Pair{String, Any}}, Tuple{String, Vector{String}}}}())
