@@ -287,6 +287,439 @@ function _handle_type_ref(h::RustHandleArg, scope::Union{Nothing, Vector{String}
     return @_emitted(:(getfield($ref, $(QuoteNode(type_name)))))
 end
 
+# ============================================================================
+# Typed argument ABI classification and planning (#684)
+# ============================================================================
+#
+# Manifest `Arg.abi` strings are classified once into small, non-parametric
+# `AbstractArgABI` values so argument planning (`_plan_arg!`) and wrapper
+# selection (`_arg_needs_preserving_wrapper`) dispatch on types instead of
+# repeating parallel `if / elseif` string checks.
+
+"""
+    AbstractArgABI
+
+Abstract supertype for classified Rust argument lowering forms used during
+Julia wrapper planning (`_string_arg_plan`) and preserving-wrapper selection
+(`_uses_string_ffi`).
+"""
+abstract type AbstractArgABI end
+
+struct _UnresolvedOptionalHandleArgABI <: AbstractArgABI
+    reason::String
+end
+
+struct _UnresolvedBorrowArgABI <: AbstractArgABI
+    reason::String
+end
+
+struct _MissingHandleArgABI <: AbstractArgABI end
+
+struct _HandleArgABI <: AbstractArgABI
+    handle::RustHandleArg
+    mutable::Bool
+    optional::Bool
+end
+
+struct _OptionScalarArgABI <: AbstractArgABI
+    element::String
+end
+
+struct _SliceArgABI <: AbstractArgABI
+    element::String
+    length::String
+    mutable::Bool
+    optional::Bool
+end
+
+struct _CallbackArgABI <: AbstractArgABI
+    contract::FFIContract
+    callback_args::Vector{String}
+    callback_return::String
+end
+
+struct _OptionStrArgABI <: AbstractArgABI
+    contract::FFIContract
+end
+
+struct _StringArgABI <: AbstractArgABI
+    contract::FFIContract
+    raw_abi::String
+end
+
+struct _ByValueArgABI <: AbstractArgABI
+    contract::FFIContract
+end
+
+struct _PassthroughArgABI <: AbstractArgABI
+    contract::FFIContract
+end
+
+# Fail-safe default: any new `AbstractArgABI` subtype automatically selects the
+# preserving wrapper path unless explicitly opted out below.
+_arg_needs_preserving_wrapper(::AbstractArgABI) = true
+_arg_needs_preserving_wrapper(::_ByValueArgABI) = false
+_arg_needs_preserving_wrapper(::_PassthroughArgABI) = false
+
+_arg_is_mutable_slice(::AbstractArgABI) = false
+_arg_is_mutable_slice(spec::_SliceArgABI) = spec.mutable
+
+function _classify_arg_abi(rust_type::AbstractString, abi::AbstractString;
+                           callback::Tuple{Vector{String}, String} = (String[], ""),
+                           handle::Union{Nothing, RustHandleArg} = nothing,
+                           slice_element::AbstractString = "",
+                           slice_length::AbstractString = "",
+                           borrow_reason::AbstractString = "")::AbstractArgABI
+    if abi == "optional_borrow" || (_is_optional_handle_abi(abi) && handle === nothing)
+        return _UnresolvedOptionalHandleArgABI(String(borrow_reason))
+    end
+    if abi == "borrow_unresolved"
+        return _UnresolvedBorrowArgABI(String(borrow_reason))
+    end
+    if _is_handle_abi(abi)
+        handle === nothing && return _MissingHandleArgABI()
+        return _HandleArgABI(handle, _is_mut_handle_abi(abi), _is_optional_handle_abi(abi))
+    end
+    if abi == "option_scalar"
+        return _OptionScalarArgABI(String(slice_element))
+    end
+    if abi == "slice" || abi == "slice_mut"
+        return _SliceArgABI(String(slice_element), String(slice_length), abi == "slice_mut", false)
+    end
+    if abi == "option_slice" || abi == "option_slice_mut"
+        return _SliceArgABI(String(slice_element), String(slice_length), abi == "option_slice_mut", true)
+    end
+    c = ffi_argument_contract(rust_type; abi = abi)
+    if c.abi === :callback
+        return _CallbackArgABI(c, first(callback), last(callback))
+    elseif abi == "option_str"
+        return _OptionStrArgABI(c)
+    elseif c.abi === :ptr_len || c.abi === :ptr_len_cap
+        return _StringArgABI(c, String(abi))
+    elseif c.known && c.abi === :by_value
+        return _ByValueArgABI(c)
+    end
+    return _PassthroughArgABI(c)
+end
+
+mutable struct _ArgPlanState{F <: Function}
+    bindings::Vector{Expr}
+    preserved::Vector{Symbol}
+    call_args::Vector{Any}
+    prefix::String
+    trampolines::Vector{Any}
+    callbacks_seen::Int
+    has_mutable_slice::Bool
+    buffer_borrows::Vector{Tuple{Any, Any, Bool, String}}
+    borrows::Vector{Tuple{Any, Any, Bool, Tuple}}
+    context::String
+    handle_scope::Union{Nothing, Vector{String}}
+    escape::F
+end
+
+function _record_contract_examined!(position::AbstractString, rust_type::AbstractString,
+                                    abi::AbstractString, c::FFIContract)
+    # Every argument is a position of the boundary report (#454, #441). A
+    # spelling the contract does not cover is *accepted* here — the value
+    # is handed to `call_rust_function` below and fails only when called —
+    # so the report, not a refusal, is what names it.
+    _boundary_examined!(position, rust_type, abi,
+                        c.known ? nothing : ffi_describe(rust_type; direction = :argument, abi = abi))
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_UnresolvedOptionalHandleArgABI,
+                    ::Int, name::String, rust_type::String, abi::String, ::Any)
+    position = "argument `$(name)`"
+    _boundary_refuse(position, rust_type, abi,
+        "argument `$name` of `$(state.context)` is an optional borrowed owner whose concrete #[julia] owner is unresolved: " *
+        (isempty(spec.reason) ? "the defining Rust scope cannot prove a concrete owner" : spec.reason) *
+        "; annotate the owner with #[julia] and use an explicit import or qualified path where the scope is known; a rewriting context cannot prove an owner, and optional owners do not accept raw pointers")
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_UnresolvedBorrowArgABI,
+                    index::Int, name::String, rust_type::String, abi::String, arg_sym)
+    position = "argument `$(name)`"
+    reason = ffi_unresolved_borrow_message(name, state.context, spec.reason)
+    _boundary_examined!(position, rust_type, abi, reason)
+    ptr = Symbol(_EMITTER_LOCAL_PREFIX, "unresolved_borrow_ptr′", index)
+    helper = GlobalRef(@__MODULE__, :ffi_unresolved_borrow_argument)
+    push!(state.bindings, :($ptr = $helper($arg_sym, $reason)))
+    push!(state.call_args, ptr)
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, ::_MissingHandleArgABI,
+                    ::Int, name::String, rust_type::String, abi::String, arg_sym)
+    c = ffi_argument_contract(rust_type; abi = abi)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, c)
+    push!(state.call_args, arg_sym)
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_HandleArgABI,
+                    index::Int, name::String, rust_type::String, abi::String, arg_sym)
+    # A borrowed `#[julia]` struct (#565): the wrapper takes the reference as
+    # written, one thin pointer, so the call passes the pointer the Julia handle
+    # owns — never the object by value. The handle is checked to be of the
+    # struct's own Julia type (another crate's same-named type, or another
+    # module's, is refused), to be neither freed nor of a closed image, and is
+    # preserved for the whole call, so its finalizer cannot free the Rust value
+    # under the borrow.
+    position = "argument `$(name)`"
+    _boundary_examined!(position, rust_type, abi, nothing)
+    # Locals by position: a parameter's name appears only where the
+    # parameter does (#526).
+    obj = Symbol(_EMITTER_LOCAL_PREFIX, "handle′", index)
+    ptr = Symbol(_EMITTER_LOCAL_PREFIX, "handle_ptr′", index)
+    T = _handle_type_ref(spec.handle, state.handle_scope, state.escape)
+    label = ("`", name, "`")
+    checker = GlobalRef(@__MODULE__, :check_not_freed)
+    push!(state.bindings, :($obj = $arg_sym))
+    # A raw pointer is passed through unchecked, as it was before handles were
+    # recognised: the caller vouches for it. Anything else must be the struct's
+    # own live handle.
+    optional = spec.optional
+    push!(state.bindings, @_emitted(:($ptr = if $optional && $obj === nothing
+        Ptr{Cvoid}(C_NULL)
+    elseif !$optional && $obj isa Ptr{Cvoid}
+        $obj
+    else
+        $obj isa $T || throw(ArgumentError(string(
+            "argument ", $(label...), " of `", $(state.context), "` borrows the Rust `",
+            $(spec.handle.name), "`: expected a `", $T, "` handle, got ", typeof($obj))))
+        $checker($obj, $(spec.handle.name))
+        getfield($obj, :ptr)
+    end)))
+    if optional
+        roots = Symbol(_EMITTER_LOCAL_PREFIX, "optional_roots′", index)
+        push!(state.bindings, @_emitted(:($roots = $obj === nothing ? () : ($obj,))))
+        push!(state.preserved, roots)
+    else
+        push!(state.preserved, obj)
+    end
+    push!(state.call_args, ptr)
+    push!(state.borrows, (obj, ptr, spec.mutable, label))
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_OptionScalarArgABI,
+                    index::Int, name::String, rust_type::String, abi::String, arg_sym)
+    c = ffi_argument_contract(rust_type; abi = abi, slice_element = spec.element)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, c)
+    # `Option<T>` for a primitive `T` (issue #609): an `i32` presence tag and
+    # the value, reconstructed as `Option<T>` by the shim.
+    T = _emitted_type(ffi_type_expr(ffi_scalar_element_type(spec.element)))
+    # Position-indexed, in the emitter's own namespace: a name-derived
+    # temporary here would collide with the string buffer of another argument
+    # (`v` + `_value` vs an argument called `v_value`), and the two conversions
+    # would overwrite each other before the call.
+    present = Symbol(_EMITTER_LOCAL_PREFIX, "option_present′", index)
+    value = Symbol(_EMITTER_LOCAL_PREFIX, "option_value′", index)
+    push!(state.bindings, @_emitted(:($present = $arg_sym === nothing ? Int32(0) : Int32(1))))
+    push!(state.bindings, @_emitted(:($value = $arg_sym === nothing ? zero($T) : convert($T, $arg_sym))))
+    push!(state.call_args, present)
+    push!(state.call_args, value)
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_SliceArgABI,
+                    index::Int, name::String, rust_type::String, abi::String, arg_sym)
+    c = ffi_argument_contract(rust_type; abi = abi,
+                              slice_element = spec.element,
+                              slice_length = spec.length)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, c)
+    T = _emitted_type(ffi_type_expr(ffi_slice_element_type(spec.element)))
+    if spec.optional
+        # `Option<&[T]>` / `Option<&mut [T]>` (issue #619): an `i32` presence
+        # tag followed by the same `(ptr, len)` pair a required slice uses.
+        # `nothing` is absence; a real empty array is a present slice of length
+        # zero. The descriptor keeps the span so the shared overlap checks see
+        # an absent slice as empty.
+        obj = Symbol(_EMITTER_LOCAL_PREFIX, "option_slice_owner′", index)
+        desc = Symbol(_EMITTER_LOCAL_PREFIX, "option_slice_desc′", index)
+        span = Symbol(_EMITTER_LOCAL_PREFIX, "option_slice_span′", index)
+        helper = GlobalRef(@__MODULE__, :ffi_optional_slice_argument)
+        push!(state.bindings, :($obj = $arg_sym))
+        push!(state.bindings, :($desc = $helper($obj, $T, $name, $(state.context))))
+        push!(state.bindings, @_emitted(:($span = getfield($desc, :span))))
+        push!(state.preserved, obj)
+        push!(state.call_args, @_emitted(:(getfield($desc, :present))))
+        push!(state.call_args, @_emitted(:(getfield($span, :ptr))))
+        push!(state.call_args, @_emitted(:(getfield($span, :len))))
+        push!(state.buffer_borrows, (span, obj, spec.mutable, name))
+    else
+        obj = Symbol(_EMITTER_LOCAL_PREFIX, "slice_owner′", index)
+        span = Symbol(_EMITTER_LOCAL_PREFIX, "slice_span′", index)
+        helper = GlobalRef(@__MODULE__, :ffi_slice_argument)
+        push!(state.bindings, :($obj = $arg_sym))
+        push!(state.bindings, :($span = $helper($obj, $T, $name, $(state.context))))
+        push!(state.preserved, obj)
+        push!(state.call_args, @_emitted(:(getfield($span, :ptr))))
+        push!(state.call_args, @_emitted(:(getfield($span, :len))))
+        push!(state.buffer_borrows, (span, obj, spec.mutable, name))
+    end
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_CallbackArgABI,
+                    ::Int, name::String, rust_type::String, abi::String, arg_sym)
+    position = "argument `$(name)`"
+    _record_contract_examined!(position, rust_type, abi, spec.contract)
+    # A Julia function handed to Rust as `extern "C" fn` (#296). The pointer's
+    # own signature comes from the manifest, and the contract decides whether it
+    # can be built — at wrapper generation, never at call time. Rust receives a
+    # constant pointer to the plain slot function for this position, compiled
+    # for exactly these slot types; the user's function travels in the
+    # `CallbackFrame` the last binding pushes for the call (no closure
+    # `@cfunction`, which not every platform has). The trampoline keeps any
+    # Julia exception from unwinding through Rust; the guard after the call
+    # re-raises it.
+    plan = try
+        ffi_callback_plan(spec.callback_args, spec.callback_return,
+                          "argument `$(name)` of `$(state.context)`")
+    catch e
+        (e isa RustError && _boundary_collecting()) || rethrow()
+        # Collecting mode (#454): the plan's refusal is a finding and this
+        # position gets no slot; the remaining arguments are still examined.
+        _boundary_examined!(position, rust_type, abi, e.message)
+        nothing
+    end
+    plan === nothing && return nothing
+    state.callbacks_seen += 1
+    k = state.callbacks_seen
+    if k > CALLBACK_SLOTS
+        _boundary_refuse(position, rust_type, abi,
+            "`$(state.context)` takes more than $(CALLBACK_SLOTS) callback arguments (`$(name)` is " *
+            "number $(k)); at most $(CALLBACK_SLOTS) are supported (#296).")
+        return nothing
+    end
+    # The slot's C types are contract spellings: `GlobalRef`s into Base, so a
+    # crate item named `Int64` cannot capture them (#528).
+    ret_expr = _emitted_type(plan.ret_expr)
+    arg_exprs = map(_emitted_type, plan.arg_exprs)
+    push!(state.trampolines,
+          :($(GlobalRef(@__MODULE__, :CallbackTrampoline)){$ret_expr}($arg_sym)))
+    # A singleton callable carrying the slot's return type, so a call with no
+    # trampoline behind it can still hand Rust a value of the right type instead
+    # of raising (#460).
+    slot = :($(GlobalRef(@__MODULE__, :CallbackSlot)){$k, $ret_expr}())
+    push!(state.call_args, Expr(:macrocall, GlobalRef(Base, Symbol("@cfunction")), nothing,
+                                slot, ret_expr, Expr(:tuple, arg_exprs...)))
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_OptionStrArgABI,
+                    index::Int, name::String, rust_type::String, abi::String, arg_sym)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, spec.contract)
+    # `Option<&str>` (issue #612): an `i32` presence tag and the `(ptr, len)`
+    # pair of a call-scoped byte buffer. The producer rebuilds `Option<&str>`
+    # from those bytes; `nothing` is absence, not an empty string.
+    present = Symbol(_EMITTER_LOCAL_PREFIX, "option_str_present′", index)
+    bytes = Symbol(state.prefix, name)
+    helper = GlobalRef(@__MODULE__, :ffi_optional_string_argument)
+    push!(state.bindings, @_emitted(:($present = $arg_sym === nothing ? Int32(0) : Int32(1))))
+    push!(state.bindings, :($bytes = $helper($arg_sym, $name, $(state.context))))
+    push!(state.preserved, bytes)
+    push!(state.call_args, present)
+    push!(state.call_args, @_emitted(:(pointer($bytes))))
+    push!(state.call_args, @_emitted(:(sizeof($bytes) % Csize_t)))
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_StringArgABI,
+                    index::Int, name::String, rust_type::String, abi::String, arg_sym)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, spec.contract)
+    # `(ptr, len)` — and, should an owned buffer ever be taken by value,
+    # `(ptr, len, cap)`. Slot-count driven, so a new multi-word ABI needs no
+    # new branch here.
+    bytes = Symbol(state.prefix, name)
+    # Validity is checked here, before the pointer exists: a Julia `String` is a
+    # byte vector and need not be UTF-8, and the Rust wrapper's `from_utf8_lossy`
+    # would have replaced the bad bytes rather than reported them (#246).
+    #
+    # A `GlobalRef`, not the bare name: a Rust argument may legitimately be
+    # called `ffi_string_argument`, and in the generated wrapper that parameter
+    # would shadow the helper (#246 review).
+    helper = GlobalRef(@__MODULE__, :ffi_string_argument)
+    push!(state.bindings, :($bytes = $helper($arg_sym, $name, $(state.context))))
+    push!(state.preserved, bytes)
+    push!(state.call_args, @_emitted(:(pointer($bytes))))
+    push!(state.call_args, @_emitted(:(sizeof($bytes) % Csize_t)))
+    spec.contract.abi === :ptr_len_cap && push!(state.call_args, @_emitted(:(sizeof($bytes) % Csize_t)))
+    if state.has_mutable_slice && spec.raw_abi in ("str", "string")
+        span = Symbol(_EMITTER_LOCAL_PREFIX, "string_span′", index)
+        span_helper = GlobalRef(@__MODULE__, :_ffi_string_span)
+        push!(state.bindings, :($span = $span_helper($bytes)))
+        push!(state.buffer_borrows, (span, bytes, false, name))
+    end
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_ByValueArgABI,
+                    ::Int, name::String, rust_type::String, abi::String, arg_sym)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, spec.contract)
+    push!(state.call_args, :($(_emitted_type(_ffi_slot_expr(rust_type, spec.contract)))($arg_sym)))
+    return nothing
+end
+
+function _plan_arg!(state::_ArgPlanState, spec::_PassthroughArgABI,
+                    ::Int, name::String, rust_type::String, abi::String, arg_sym)
+    _record_contract_examined!("argument `$(name)`", rust_type, abi, spec.contract)
+    # A pointer, the unit type, or a spelling the contract does not cover: hand
+    # the value to `call_rust_function`, which applies its own Julia-type-keyed
+    # coercion, exactly as before.
+    push!(state.call_args, arg_sym)
+    return nothing
+end
+
+function _emit_borrow_checks!(state::_ArgPlanState)
+    context = state.context
+    borrows = state.borrows
+    buffer_borrows = state.buffer_borrows
+    # Every handle a call borrows comes from one library image (#565): its
+    # liveness flag is the image's identity (one image, one flag), so two
+    # objects of a retired and a replacement generation, which may disagree on
+    # the struct's layout, are never handed to one call together.
+    for i in eachindex(borrows), j in (i + 1):length(borrows)
+        (first_obj, _, _, first_label), (obj, _, _, label) = borrows[i], borrows[j]
+        push!(state.bindings, @_emitted(:($obj === nothing || $first_obj === nothing ||
+            $obj isa Ptr{Cvoid} || $first_obj isa Ptr{Cvoid} ||
+            getfield($obj, :alive) === getfield($first_obj, :alive) ||
+            throw(ArgumentError(string("`", $context, "` borrows ", $(first_label...), " and ",
+                $(label...), " from different library images (a hot reload replaced the ",
+                "library between their creation): pass objects of one generation"))))))
+    end
+    # Rust forbids a `&mut` borrow aliasing any other borrow of the call: one
+    # Julia object passed both as `&mut` and as another argument (or as `self`)
+    # is refused before Rust ever sees the two references (#565). Shared borrows
+    # may alias (`sum(a, a)`).
+    for i in eachindex(borrows), j in (i + 1):length(borrows)
+        (pobj, p, pmut, plabel), (qobj, q, qmut, qlabel) = borrows[i], borrows[j]
+        pmut || qmut || continue
+        push!(state.bindings, @_emitted(:($pobj !== nothing && $qobj !== nothing && $p == $q && throw(ArgumentError(string(
+            "`", $context, "` cannot borrow one Rust object as ", $(plabel...), " and ",
+            $(qlabel...), ": a `&mut` borrow may not alias another borrow"))))))
+    end
+    for i in eachindex(buffer_borrows), j in (i + 1):length(buffer_borrows)
+        (p, _, pmut, pname), (q, _, qmut, qname) = buffer_borrows[i], buffer_borrows[j]
+        pmut || qmut || continue
+        helper = GlobalRef(@__MODULE__, :_ffi_check_slice_overlap)
+        push!(state.bindings, :($helper($p, $q, $pname, $qname, $context)))
+    end
+    for (span, _, mutable, name) in buffer_borrows
+        for (obj, ptr, handle_mutable, _) in borrows
+            mutable || handle_mutable || continue
+            helper = GlobalRef(@__MODULE__, :_ffi_check_slice_handle_overlap)
+            push!(state.bindings, @_emitted(:($obj === nothing || $helper($span, $ptr, $name, $context))))
+        end
+    end
+    return nothing
+end
+
+_is_mutable_slice_abi(abi::AbstractString) = abi in ("slice_mut", "option_slice_mut")
+
 function _string_arg_plan(arg_names::Vector{String}, arg_types::Vector{String},
                           arg_abis::Vector{String}, escape::Function;
                           context::AbstractString = "",
@@ -297,283 +730,38 @@ function _string_arg_plan(arg_names::Vector{String}, arg_types::Vector{String},
                           slice_elements = fill("", length(arg_names)),
                           slice_lengths = fill("", length(arg_names)),
                           borrow_reasons = fill("", length(arg_names)))
-    bindings = Expr[]
-    preserved = Symbol[]
-    call_args = Any[]
-    prefix = _string_temp_prefix(arg_names)
-    trampolines = Any[]
-    callbacks_seen = 0
-    has_mutable_slice = any(abi -> abi in ("slice_mut", "option_slice_mut"), arg_abis)
+    state = _ArgPlanState(
+        Expr[], Symbol[], Any[], _string_temp_prefix(arg_names), Any[], 0,
+        any(_is_mutable_slice_abi, arg_abis),
+        Tuple{Any, Any, Bool, String}[], Tuple{Any, Any, Bool, Tuple}[],
+        String(context), handle_scope, escape,
+    )
     # Every Julia handle the call borrows from — `self` first — with the
     # pointer it lends and whether the borrow is `&mut`, for the checks after
-    # the loop (#565).
-    # A label is a tuple of string literals with the parameter's name a literal
-    # of its own, so renaming a parameter (#526) changes nothing else.
-    buffer_borrows = Tuple{Any, Any, Bool, String}[]
-    borrows = Tuple{Any, Any, Bool, Tuple}[]
+    # the loop (#565). A label is a tuple of string literals with the
+    # parameter's name a literal of its own, so renaming a parameter (#526)
+    # changes nothing else.
     receiver === nothing ||
-        push!(borrows, (first(receiver), @_emitted(:(getfield($(first(receiver)), :ptr))),
-                        last(receiver), ("`self`",)))
+        push!(state.borrows, (first(receiver), @_emitted(:(getfield($(first(receiver)), :ptr))),
+                              last(receiver), ("`self`",)))
     for (index, (name, rust_type, abi, callback, handle)) in
             enumerate(zip(arg_names, arg_types, arg_abis, callbacks, handles))
-        arg_sym = escape(Symbol(name))
-        position = "argument `$(name)`"
-        if abi == "optional_borrow" || (_is_optional_handle_abi(abi) && handle === nothing)
-            _boundary_refuse(position, rust_type, abi,
-                "argument `$name` of `$context` is an optional borrowed owner whose concrete #[julia] owner is unresolved: " *
-                (isempty(borrow_reasons[index]) ? "the defining Rust scope cannot prove a concrete owner" : borrow_reasons[index]) *
-                "; annotate the owner with #[julia] and use an explicit import or qualified path where the scope is known; a rewriting context cannot prove an owner, and optional owners do not accept raw pointers")
-            continue
-        end
-        if abi == "borrow_unresolved"
-            reason = ffi_unresolved_borrow_message(name, context, borrow_reasons[index])
-            _boundary_examined!(position, rust_type, abi, reason)
-            ptr = Symbol(_EMITTER_LOCAL_PREFIX, "unresolved_borrow_ptr′", index)
-            helper = GlobalRef(@__MODULE__, :ffi_unresolved_borrow_argument)
-            push!(bindings, :($ptr = $helper($arg_sym, $reason)))
-            push!(call_args, ptr)
-            continue
-        end
-        if _is_handle_abi(abi) && handle !== nothing
-            # A borrowed `#[julia]` struct (#565): the wrapper takes the
-            # reference as written, one thin pointer, so the call passes the
-            # pointer the Julia handle owns — never the object by value. The
-            # handle is checked to be of the struct's own Julia type (another
-            # crate's same-named type, or another module's, is refused), to
-            # be neither freed nor of a closed image, and is preserved for
-            # the whole call, so its finalizer cannot free the Rust value
-            # under the borrow. A handle the manifest describes no Rust-owned
-            # struct for (`_manifest_arg_handles`) is passed as before.
-            _boundary_examined!(position, rust_type, abi, nothing)
-            # Locals by position: a parameter's name appears only where the
-            # parameter does (#526).
-            obj = Symbol(_EMITTER_LOCAL_PREFIX, "handle′", index)
-            ptr = Symbol(_EMITTER_LOCAL_PREFIX, "handle_ptr′", index)
-            T = _handle_type_ref(handle, handle_scope, escape)
-            label = ("`", name, "`")
-            checker = GlobalRef(@__MODULE__, :check_not_freed)
-            push!(bindings, :($obj = $arg_sym))
-            # A raw pointer is passed through unchecked, as it was before
-            # handles were recognised: the caller vouches for it. Anything
-            # else must be the struct's own live handle.
-            optional = _is_optional_handle_abi(abi)
-            push!(bindings, @_emitted(:($ptr = if $optional && $obj === nothing
-                Ptr{Cvoid}(C_NULL)
-            elseif !$optional && $obj isa Ptr{Cvoid}
-                $obj
-            else
-                $obj isa $T || throw(ArgumentError(string(
-                    "argument ", $(label...), " of `", $context, "` borrows the Rust `",
-                    $(handle.name), "`: expected a `", $T, "` handle, got ", typeof($obj))))
-                $checker($obj, $(handle.name))
-                getfield($obj, :ptr)
-            end)))
-            if optional
-                roots = Symbol(_EMITTER_LOCAL_PREFIX, "optional_roots′", index)
-                push!(bindings, @_emitted(:($roots = $obj === nothing ? () : ($obj,))))
-                push!(preserved, roots)
-            else
-                push!(preserved, obj)
-            end
-            push!(call_args, ptr)
-            push!(borrows, (obj, ptr, _is_mut_handle_abi(abi), label))
-            continue
-        end
-        # The contract, not the spelling, decides how many C slots this
-        # position occupies and what goes in them (#276).
-        c = ffi_argument_contract(rust_type; abi = abi,
-                                  slice_element = slice_elements[index],
-                                  slice_length = slice_lengths[index])
-        # Every argument is a position of the boundary report (#454, #441). A
-        # spelling the contract does not cover is *accepted* here — the value
-        # is handed to `call_rust_function` below and fails only when called —
-        # so the report, not a refusal, is what names it.
-        _boundary_examined!(position, rust_type, abi,
-                            c.known ? nothing : ffi_describe(rust_type; direction = :argument, abi = abi))
-        if abi == "option_scalar"
-            # `Option<T>` for a primitive `T` (issue #609): an `i32` presence
-            # tag and the value, reconstructed as `Option<T>` by the shim.
-            T = _emitted_type(ffi_type_expr(ffi_scalar_element_type(slice_elements[index])))
-            # Position-indexed, in the emitter's own namespace: a name-derived
-            # temporary here would collide with the string buffer of another
-            # argument (`v` + `_value` vs an argument called `v_value`), and the
-            # two conversions would overwrite each other before the call.
-            present = Symbol(_EMITTER_LOCAL_PREFIX, "option_present′", index)
-            value = Symbol(_EMITTER_LOCAL_PREFIX, "option_value′", index)
-            push!(bindings, @_emitted(:( $present = $arg_sym === nothing ? Int32(0) : Int32(1) )))
-            push!(bindings, @_emitted(:( $value = $arg_sym === nothing ? zero($T) : convert($T, $arg_sym) )))
-            push!(call_args, present)
-            push!(call_args, value)
-        elseif abi in ("slice", "slice_mut")
-            obj = Symbol(_EMITTER_LOCAL_PREFIX, "slice_owner′", index)
-            span = Symbol(_EMITTER_LOCAL_PREFIX, "slice_span′", index)
-            T = _emitted_type(ffi_type_expr(ffi_slice_element_type(slice_elements[index])))
-            helper = GlobalRef(@__MODULE__, :ffi_slice_argument)
-            push!(bindings, :($obj = $arg_sym))
-            push!(bindings, :($span = $helper($obj, $T, $name, $context)))
-            push!(preserved, obj)
-            push!(call_args, @_emitted(:(getfield($span, :ptr))))
-            push!(call_args, @_emitted(:(getfield($span, :len))))
-            push!(buffer_borrows, (span, obj, abi == "slice_mut", name))
-        elseif abi in ("option_slice", "option_slice_mut")
-            # `Option<&[T]>` / `Option<&mut [T]>` (issue #619): an `i32`
-            # presence tag followed by the same `(ptr, len)` pair a required
-            # slice uses. `nothing` is absence; a real empty array is a
-            # present slice of length zero. The descriptor keeps the span so
-            # the shared overlap checks see an absent slice as empty.
-            obj = Symbol(_EMITTER_LOCAL_PREFIX, "option_slice_owner′", index)
-            desc = Symbol(_EMITTER_LOCAL_PREFIX, "option_slice_desc′", index)
-            span = Symbol(_EMITTER_LOCAL_PREFIX, "option_slice_span′", index)
-            T = _emitted_type(ffi_type_expr(ffi_slice_element_type(slice_elements[index])))
-            helper = GlobalRef(@__MODULE__, :ffi_optional_slice_argument)
-            push!(bindings, :($obj = $arg_sym))
-            push!(bindings, :($desc = $helper($obj, $T, $name, $context)))
-            push!(bindings, @_emitted(:( $span = getfield($desc, :span) )))
-            push!(preserved, obj)
-            push!(call_args, @_emitted(:(getfield($desc, :present))))
-            push!(call_args, @_emitted(:(getfield($span, :ptr))))
-            push!(call_args, @_emitted(:(getfield($span, :len))))
-            push!(buffer_borrows, (span, obj, abi == "option_slice_mut", name))
-        elseif c.abi === :callback
-            # A Julia function handed to Rust as `extern "C" fn` (#296). The
-            # pointer's own signature comes from the manifest, and the
-            # contract decides whether it can be built — at wrapper
-            # generation, never at call time. Rust receives a constant
-            # pointer to the plain slot function for this position, compiled
-            # for exactly these slot types; the user's function travels in
-            # the `CallbackFrame` the last binding pushes for the call (no
-            # closure `@cfunction`, which not every platform has). The
-            # trampoline keeps any Julia exception from unwinding through
-            # Rust; the guard after the call re-raises it.
-            plan = try
-                ffi_callback_plan(first(callback), last(callback),
-                                  "argument `$(name)` of `$(context)`")
-            catch e
-                (e isa RustError && _boundary_collecting()) || rethrow()
-                # Collecting mode (#454): the plan's refusal is a finding and
-                # this position gets no slot; the remaining arguments are
-                # still examined.
-                _boundary_examined!(position, rust_type, abi, e.message)
-                nothing
-            end
-            plan === nothing && continue
-            callbacks_seen += 1
-            k = callbacks_seen
-            if k > CALLBACK_SLOTS
-                _boundary_refuse(position, rust_type, abi,
-                    "`$(context)` takes more than $(CALLBACK_SLOTS) callback arguments (`$(name)` is " *
-                    "number $(k)); at most $(CALLBACK_SLOTS) are supported (#296).")
-                continue
-            end
-            # The slot's C types are contract spellings: `GlobalRef`s into Base,
-            # so a crate item named `Int64` cannot capture them (#528).
-            ret_expr = _emitted_type(plan.ret_expr)
-            arg_exprs = map(_emitted_type, plan.arg_exprs)
-            push!(trampolines,
-                  :($(GlobalRef(@__MODULE__, :CallbackTrampoline)){$ret_expr}($arg_sym)))
-            # A singleton callable carrying the slot's return type, so a
-            # call with no trampoline behind it can still hand Rust a value of
-            # the right type instead of raising (#460).
-            slot = :($(GlobalRef(@__MODULE__, :CallbackSlot)){$k, $ret_expr}())
-            push!(call_args, Expr(:macrocall, GlobalRef(Base, Symbol("@cfunction")), nothing,
-                                  slot, ret_expr, Expr(:tuple, arg_exprs...)))
-        elseif abi == "option_str"
-            # `Option<&str>` (issue #612): an `i32` presence tag and the
-            # `(ptr, len)` pair of a call-scoped byte buffer. The producer
-            # rebuilds `Option<&str>` from those bytes; `nothing` is absence,
-            # not an empty string.
-            present = Symbol(_EMITTER_LOCAL_PREFIX, "option_str_present′", index)
-            bytes = Symbol(prefix, name)
-            helper = GlobalRef(@__MODULE__, :ffi_optional_string_argument)
-            push!(bindings, @_emitted(:( $present = $arg_sym === nothing ? Int32(0) : Int32(1) )))
-            push!(bindings, :($bytes = $helper($arg_sym, $name, $context)))
-            push!(preserved, bytes)
-            push!(call_args, present)
-            push!(call_args, @_emitted(:(pointer($bytes))))
-            push!(call_args, @_emitted(:(sizeof($bytes) % Csize_t)))
-        elseif c.abi === :ptr_len || c.abi === :ptr_len_cap
-            # `(ptr, len)` — and, should an owned buffer ever be taken by
-            # value, `(ptr, len, cap)`. Slot-count driven, so a new multi-word
-            # ABI needs no new branch here.
-            bytes = Symbol(prefix, name)
-            # Validity is checked here, before the pointer exists: a Julia
-            # `String` is a byte vector and need not be UTF-8, and the Rust
-            # wrapper's `from_utf8_lossy` would have replaced the bad bytes
-            # rather than reported them (#246).
-            #
-            # A `GlobalRef`, not the bare name: a Rust argument may legitimately
-            # be called `ffi_string_argument`, and in the generated wrapper that
-            # parameter would shadow the helper — the call would then try to
-            # call the caller's string and raise a `MethodError` before reaching
-            # Rust (#246 review). It also stringifies as
-            # `RustCall.ffi_string_argument`, so the source-text emitter is
-            # fixed by the same line.
-            helper = GlobalRef(@__MODULE__, :ffi_string_argument)
-            push!(bindings, :($bytes = $helper($arg_sym, $name, $context)))
-            push!(preserved, bytes)
-            push!(call_args, @_emitted(:(pointer($bytes))))
-            push!(call_args, @_emitted(:(sizeof($bytes) % Csize_t)))
-            c.abi === :ptr_len_cap && push!(call_args, @_emitted(:(sizeof($bytes) % Csize_t)))
-            if has_mutable_slice && abi in ("str", "string")
-                span = Symbol(_EMITTER_LOCAL_PREFIX, "string_span′", index)
-                helper = GlobalRef(@__MODULE__, :_ffi_string_span)
-                push!(bindings, :($span = $helper($bytes)))
-                push!(buffer_borrows, (span, bytes, false, name))
-            end
-        elseif c.known && c.abi === :by_value
-            push!(call_args, :($(_emitted_type(_ffi_slot_expr(rust_type, c)))($arg_sym)))
-        else
-            # A pointer, the unit type, or a spelling the contract does not
-            # cover: hand the value to `call_rust_function`, which applies its
-            # own Julia-type-keyed coercion, exactly as before.
-            push!(call_args, arg_sym)
-        end
+        spec = _classify_arg_abi(rust_type, abi;
+                                 callback = callback, handle = handle,
+                                 slice_element = slice_elements[index],
+                                 slice_length = slice_lengths[index],
+                                 borrow_reason = borrow_reasons[index])
+        _plan_arg!(state, spec, index, name, rust_type, abi, escape(Symbol(name)))
     end
-    # Every handle a call borrows comes from one library image (#565): its
-    # liveness flag is the image's identity (one image, one flag), so two
-    # objects of a retired and a replacement generation, which may disagree
-    # on the struct's layout, are never handed to one call together.
-    for i in eachindex(borrows), j in (i + 1):length(borrows)
-        (first_obj, _, _, first_label), (obj, _, _, label) = borrows[i], borrows[j]
-        push!(bindings, @_emitted(:($obj === nothing || $first_obj === nothing ||
-            $obj isa Ptr{Cvoid} || $first_obj isa Ptr{Cvoid} ||
-            getfield($obj, :alive) === getfield($first_obj, :alive) ||
-            throw(ArgumentError(string("`", $context, "` borrows ", $(first_label...), " and ",
-                $(label...), " from different library images (a hot reload replaced the ",
-                "library between their creation): pass objects of one generation"))))))
-    end
-    # Rust forbids a `&mut` borrow aliasing any other borrow of the call: one
-    # Julia object passed both as `&mut` and as another argument (or as
-    # `self`) is refused before Rust ever sees the two references (#565).
-    # Shared borrows may alias (`sum(a, a)`).
-    for i in eachindex(borrows), j in (i + 1):length(borrows)
-        (pobj, p, pmut, plabel), (qobj, q, qmut, qlabel) = borrows[i], borrows[j]
-        pmut || qmut || continue
-        push!(bindings, @_emitted(:($pobj !== nothing && $qobj !== nothing && $p == $q && throw(ArgumentError(string(
-            "`", $context, "` cannot borrow one Rust object as ", $(plabel...), " and ",
-            $(qlabel...), ": a `&mut` borrow may not alias another borrow"))))))
-    end
-    for i in eachindex(buffer_borrows), j in (i + 1):length(buffer_borrows)
-        (p, _, pmut, pname), (q, _, qmut, qname) = buffer_borrows[i], buffer_borrows[j]
-        pmut || qmut || continue
-        helper = GlobalRef(@__MODULE__, :_ffi_check_slice_overlap)
-        push!(bindings, :($helper($p, $q, $pname, $qname, $context)))
-    end
-    for (span, _, mutable, name) in buffer_borrows
-        for (obj, ptr, handle_mutable, label) in borrows
-            mutable || handle_mutable || continue
-            helper = GlobalRef(@__MODULE__, :_ffi_check_slice_handle_overlap)
-            push!(bindings, @_emitted(:($obj === nothing || $helper($span, $ptr, $name, $context))))
-        end
-    end
+    _emit_borrow_checks!(state)
     frame = nothing
-    if !isempty(trampolines)
+    if !isempty(state.trampolines)
         # Last, after every conversion that can raise (a string that is not
         # UTF-8): nothing may throw between the push and the call's `finally`.
         frame = Symbol(_callback_temp_prefix(arg_names), "frame")
-        push!(bindings, :($frame = $(GlobalRef(@__MODULE__, :_push_callback_frame!))($(trampolines...))))
+        push!(state.bindings, :($frame = $(GlobalRef(@__MODULE__, :_push_callback_frame!))($(state.trampolines...))))
     end
-    return bindings, preserved, call_args, frame
+    return state.bindings, state.preserved, state.call_args, frame
 end
 
 """
@@ -746,11 +934,13 @@ rooted for the call (#296). The plain wrapper has no `GC.@preserve` region.
 """
 function _uses_string_ffi(sig::RustFunctionSignature)
     _ffi_function_return(sig).aggregate_type === nothing || return true
-    # A borrowed `#[julia]` struct keeps its handle rooted for the call (#565).
-    any(abi -> _is_handle_abi(abi) || abi in ("slice", "slice_mut", "option_slice", "option_slice_mut", "option_scalar", "option_str", "optional_borrow", "borrow_unresolved"), sig.arg_abis) && return true
-    return any(zip(sig.arg_types, sig.arg_abis)) do (rust_type, abi)
-        c = ffi_argument_contract(rust_type; abi = abi)
-        c.abi === :ptr_len || c.abi === :ptr_len_cap || c.abi === :option_str || c.abi === :callback
+    return any(eachindex(sig.arg_types, sig.arg_abis)) do i
+        spec = _classify_arg_abi(sig.arg_types[i], sig.arg_abis[i];
+                                 handle = sig.arg_handles[i],
+                                 slice_element = sig.arg_slice_elements[i],
+                                 slice_length = sig.arg_slice_lengths[i],
+                                 borrow_reason = sig.arg_borrow_reasons[i])
+        _arg_needs_preserving_wrapper(spec)
     end
 end
 
