@@ -785,6 +785,176 @@ one message, both flavours (#249, #277 Phase B4).
 """
 _check_not_freed(obj, type_name::String) = check_not_freed(obj, type_name)
 
+_crate_method_all_args(::AbstractMethodReceiver, converted_args) = Any[converted_args...]
+_crate_method_all_args(::_InstanceReceiver, converted_args) =
+    Any[@_emitted(:(getfield(rustcall′self, :ptr))), converted_args...]
+
+_crate_method_preserved(::AbstractMethodReceiver, preserved) = Any[preserved...]
+_crate_method_preserved(::_InstanceReceiver, preserved) =
+    Any[_emitter_local("self"), preserved...]
+
+function _emit_crate_method_definition(::_ConstructorReceiver, struct_name::Symbol,
+                                       ::String, ::Symbol, arg_syms::Vector{Symbol},
+                                       body; bare::Bool = true)
+    return @_emitted quote
+        function $struct_name($(arg_syms...))
+            $body
+        end
+    end
+end
+
+function _emit_crate_method_definition(::_StaticReceiver, struct_name::Symbol,
+                                       ::String, method_name::Symbol,
+                                       arg_syms::Vector{Symbol}, body; bare::Bool = true)
+    # A static method dispatches on the type — `shout(Labeler, s)` for
+    # `Labeler::shout` — so it can never share a method table with a free
+    # function or another struct's static method of the same name (#323).
+    # The bare `shout(s)` form is kept only while no such name exists.
+    # The delegator names its own arguments: an argument called like the
+    # method (`fn scale(scale)`) or like the struct would otherwise shadow
+    # the function or the type inside the forwarding body.
+    dargs = [_emitter_local(string("arg", i)) for i in eachindex(arg_syms)]
+    bare_def = bare ?
+        @_emitted(:($method_name($(dargs...)) = $method_name($struct_name, $(dargs...)))) :
+        nothing
+    return @_emitted quote
+        function $method_name(::Type{$struct_name}, $(arg_syms...))
+            $body
+        end
+        $bare_def
+        export $method_name
+    end
+end
+
+function _emit_crate_method_definition(::_InstanceReceiver, struct_name::Symbol,
+                                       struct_name_str::String, method_name::Symbol,
+                                       arg_syms::Vector{Symbol}, body; bare::Bool = true)
+    return @_emitted quote
+        function $method_name(rustcall′self::$struct_name, $(arg_syms...))
+            _check_not_freed(rustcall′self, $struct_name_str)
+            $body
+        end
+        export $method_name
+    end
+end
+
+struct _CrateMethodEmitContext
+    info::RustStructInfo
+    method::RustMethod
+    struct_name::Symbol
+    struct_name_str::String
+    method_name::Symbol
+    method_label::String
+    wrapper_name::String
+    helper_owner::String
+    bindings::Vector{Any}
+    preserved::Vector{Any}
+    all_args::Vector{Any}
+    frame::Union{Nothing, Symbol}
+    cache_sym::Symbol
+    borrows::Any
+    ptr_sym::Symbol
+    channel_sym::Symbol
+    free_sym::Symbol
+    free_channel_sym::Symbol
+    alive_sym::Symbol
+    release_alive::Any
+end
+
+function _crate_method_standard_body(ctx::_CrateMethodEmitContext, target, call)
+    return @_emitted quote
+        $(_crate_target_bindings(ctx.bindings, ctx.frame, target)...)
+        _guard_panic($(_in_callback_frame(ctx.frame, _quote_preserved(ctx.preserved, call))),
+                     $(ctx.channel_sym), $(ctx.method_label))
+    end
+end
+
+function _emit_crate_method_body(::_BoxedResultReturnSpec, ctx::_CrateMethodEmitContext)
+    plan = _method_payload_plan(_ResultReturnSpec(), ctx.info, ctx.method, ctx.helper_owner)
+    object_free_sym = _generated_local("object_free", ctx.method.arg_names)
+    payload_target = @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym), $object_free_sym, $(ctx.alive_sym), $(ctx.free_channel_sym), $(ctx.free_sym)) =
+        _ctor_result_target($(ctx.cache_sym), $(ctx.wrapper_name), $(ffi_struct_free_symbol(ctx.info.ffi_name)), $(plan.free_symbol); borrows = $(ctx.borrows))))
+    c_sym = _generated_local("c_payload", ctx.method.arg_names)
+    err_t = last(plan.surface)
+    body = @_emitted quote
+        $(_crate_target_bindings(ctx.bindings, ctx.frame, payload_target)...)
+        $c_sym = $(_in_callback_frame(ctx.frame, _quote_preserved(ctx.preserved,
+                                    @_emitted(:(call_rust_function($(ctx.ptr_sym), $(plan.struct_name),
+                                                         $(ctx.all_args...)))))))
+        # A panic returns the `panicked()` sentinel — the Err / None
+        # discriminant with an uninitialized payload — so the channel is
+        # read *before* anything is decoded (#244).
+        RustCall.guard_boxed_result_panic_ptr($c_sym, $(ctx.channel_sym), $(ctx.method_label), $(ctx.free_sym), $object_free_sym, $(ctx.release_alive), $(ctx.free_channel_sym))
+        if $c_sym.is_ok == 1
+            RustResult{$(ctx.struct_name), $err_t}(true, $(ctx.struct_name)($c_sym.ok_value, $object_free_sym, $(ctx.release_alive), $(ctx.free_channel_sym)))
+        else
+            RustResult{$(ctx.struct_name), $err_t}(false, _result_payload($err_t, $c_sym.err_value, $(ctx.free_sym)))
+        end
+    end
+    return (Expr[plan.definition], body)
+end
+
+function _emit_crate_method_body(spec::Union{_ResultReturnSpec, _OptionReturnSpec},
+                                 ctx::_CrateMethodEmitContext)
+    plan = _method_payload_plan(spec, ctx.info, ctx.method, ctx.helper_owner)
+    payload_target = if isempty(plan.free_symbol)
+        @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym)) =
+            _call_target($(ctx.cache_sym), $(ctx.wrapper_name); borrows = $(ctx.borrows))))
+    else
+        @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym), $(ctx.free_sym)) =
+            _call_target($(ctx.cache_sym), $(ctx.wrapper_name), $(plan.free_symbol); borrows = $(ctx.borrows))))
+    end
+    free_expr = isempty(plan.free_symbol) ? @_emitted(:(C_NULL)) : ctx.free_sym
+    c_sym = _generated_local("c_payload", ctx.method.arg_names)
+    body = @_emitted quote
+        $(_crate_target_bindings(ctx.bindings, ctx.frame, payload_target)...)
+        $c_sym = $(_in_callback_frame(ctx.frame, _quote_preserved(ctx.preserved,
+                                    @_emitted(:(call_rust_function($(ctx.ptr_sym), $(plan.struct_name),
+                                                         $(ctx.all_args...)))))))
+        # A panic returns the `panicked()` sentinel — the Err / None
+        # discriminant with an uninitialized payload — so the channel is
+        # read *before* anything is decoded (#244).
+        _guard_panic($c_sym, $(ctx.channel_sym), $(ctx.method_label), $free_expr)
+        $(_payload_decode_expr(spec, plan, c_sym, free_expr))
+    end
+    return (Expr[plan.definition], body)
+end
+
+function _emit_crate_method_body(::_BoxedStructReturnSpec, ctx::_CrateMethodEmitContext)
+    # Constructors and `Self`-returning methods allocate, so the object is
+    # bound to the generation that ran the call (#277).
+    target = @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym), $(ctx.free_sym), $(ctx.alive_sym), $(ctx.free_channel_sym)) =
+                   _ctor_target($(ctx.cache_sym), $(ctx.wrapper_name), $(ffi_struct_free_symbol(ctx.info.ffi_name)); borrows = $(ctx.borrows))))
+    call = @_emitted(:($(ctx.struct_name)(call_rust_function($(ctx.ptr_sym), Ptr{Cvoid}, $(ctx.all_args...)),
+                   $(ctx.free_sym), $(ctx.release_alive), $(ctx.free_channel_sym))))
+    return (Expr[], _crate_method_standard_body(ctx, target, call))
+end
+
+function _emit_crate_method_body(spec::_OwnedStringReturnSpec, ctx::_CrateMethodEmitContext)
+    target = @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym), $(ctx.free_sym)) =
+        _call_target($(ctx.cache_sym), $(ctx.wrapper_name), $(spec.free_symbol); borrows = $(ctx.borrows))))
+    call = @_emitted(:(_call_rust_owned_string_ptr($(ctx.ptr_sym), $(ctx.free_sym), $(ctx.all_args...))))
+    return (Expr[], _crate_method_standard_body(ctx, target, call))
+end
+
+function _emit_crate_method_body(::_BorrowedStringReturnSpec, ctx::_CrateMethodEmitContext)
+    target = @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym)) =
+        _call_target($(ctx.cache_sym), $(ctx.wrapper_name); borrows = $(ctx.borrows))))
+    call = @_emitted(:(_call_rust_borrowed_string_ptr($(ctx.ptr_sym), $(ctx.all_args...))))
+    return (Expr[], _crate_method_standard_body(ctx, target, call))
+end
+
+function _emit_crate_method_body(::AbstractReturnSpec, ctx::_CrateMethodEmitContext)
+    target = @_emitted(:(($(ctx.ptr_sym), $(ctx.channel_sym)) =
+        _call_target($(ctx.cache_sym), $(ctx.wrapper_name); borrows = $(ctx.borrows))))
+    julia_ret_type = _emitted_type(ffi_return_symbol_or_throw(
+        ctx.method.return_type, ctx.method.return_abi,
+        _ffi_context(ctx.method, ctx.struct_name_str),
+    ))
+    call = @_emitted(:(call_rust_function($(ctx.ptr_sym), $julia_ret_type, $(ctx.all_args...))))
+    return (Expr[], _crate_method_standard_body(ctx, target, call))
+end
+
 function _generate_crate_method_wrapper(info::RustStructInfo, method::RustMethod;
                                         bare::Bool = true)
     # The item every position below is filed under (#454), named before the
@@ -814,138 +984,42 @@ function _generate_crate_method_wrapper(info::RustStructInfo, method::RustMethod
     bindings, preserved, converted_args, frame =
         _string_arg_plan(method, identity; handle_scope = info.module_path,
                          receiver = _python_owned_handle(info) ? nothing : _emitter_local("self"))
-    ptr_sym = _generated_local("func_ptr", method.arg_names)
 
-    # Crate method wrappers return strings through per-method buffers:
-    # `<Struct>_<method>_RustCallOwnedString`, released with
-    # `<Struct>_<method>_free_rust_string` (see rustcall_julia_core::codegen).
-    c = _ffi_method_return(method, helper_owner)
-
-    all_args = Any[]
-    method.is_static || push!(all_args, @_emitted(:(getfield(rustcall′self, :ptr))))
-    append!(all_args, converted_args)
-
-    channel_sym = _generated_local("panic_channel", method.arg_names)
-    free_sym = _generated_local("free_ptr", method.arg_names)
-    free_channel_sym = _generated_local("free_panic_channel", method.arg_names)
-    cache_sym = _target_cache_name(:m, wrapper_name)
-    borrows = _crate_call_borrows(method; receiver =
-        _python_owned_handle(info) ? nothing : _emitter_local("self"))
-    target = @_emitted(:(($ptr_sym, $channel_sym) = _call_target($cache_sym, $wrapper_name; borrows = $borrows)))
-    alive_sym = _generated_local("alive", method.arg_names)
-    release_alive = _python_owned_handle(info) ? @_emitted(:(Ref(true))) : alive_sym
-    # A `PyResult` method needs a C struct declared next to the wrapper, so it
-    # is built whole rather than as one `call` expression (#275 Phase 2).
-    if method.return_kind === :py_result
+    spec = _classify_method_return(method, helper_owner)
+    if spec isa _PyResultReturnSpec
+        # A `PyResult` method needs a C struct declared next to the wrapper, so
+        # it is built whole rather than as one `call` expression (#275 Phase 2).
         return _generate_py_result_method_wrapper(info, method, arg_syms, bindings, preserved,
                                                   converted_args, wrapper_name; bare = bare, frame)
     end
-    # Definitions the wrapper needs next to it: the `#[repr(C)]` mirror of a
-    # `CResult_<Struct>_<method>` / `COption_<Struct>_<method>` aggregate (#268).
-    predefs = Expr[]
-    payload_body = nothing
-    if method.return_kind === :result || method.return_kind === :option
-        plan = _method_payload_plan(info, method, helper_owner)
-        push!(predefs, plan.definition)
-        boxed_ctor = method.ok_abi == "boxed"
-        object_free_sym = _generated_local("object_free", method.arg_names)
-        payload_target = if boxed_ctor
-            @_emitted(:(($ptr_sym, $channel_sym, $object_free_sym, $alive_sym, $free_channel_sym, $free_sym) =
-                _ctor_result_target($cache_sym, $wrapper_name, $(ffi_struct_free_symbol(info.ffi_name)), $(plan.free_symbol); borrows = $borrows)))
-        elseif isempty(plan.free_symbol)
-            @_emitted(:(($ptr_sym, $channel_sym) = _call_target($cache_sym, $wrapper_name; borrows = $borrows)))
-        else
-            @_emitted(:(($ptr_sym, $channel_sym, $free_sym) = _call_target($cache_sym, $wrapper_name, $(plan.free_symbol); borrows = $borrows)))
-        end
-        free_expr = boxed_ctor || !isempty(plan.free_symbol) ? free_sym : @_emitted(:(C_NULL))
-        c_sym = _generated_local("c_payload", method.arg_names)
-        method.is_static || pushfirst!(preserved, _emitter_local("self"))
-        payload_body = @_emitted quote
-            $(_crate_target_bindings(bindings, frame, payload_target)...)
-            $c_sym = $(_in_callback_frame(frame, _quote_preserved(preserved,
-                                        @_emitted(:(call_rust_function($ptr_sym, $(plan.struct_name),
-                                                             $(all_args...)))))))
-            # A panic returns the `panicked()` sentinel — the Err / None
-            # discriminant with an uninitialized payload — so the channel is
-            # read *before* anything is decoded (#244).
-            $(boxed_ctor ? @_emitted(:(RustCall.guard_boxed_result_panic_ptr($c_sym, $channel_sym, $("$(struct_name_str)::$(method_name)"), $free_expr, $object_free_sym, $release_alive, $free_channel_sym))) : @_emitted(:(_guard_panic($c_sym, $channel_sym, $("$(struct_name_str)::$(method_name)"), $free_expr))))
-            $(boxed_ctor ? @_emitted(:(if $c_sym.is_ok == 1
-                RustResult{$struct_name, $(last(plan.surface))}(true, $struct_name($c_sym.ok_value, $object_free_sym, $release_alive, $free_channel_sym))
-            else
-                RustResult{$struct_name, $(last(plan.surface))}(false, _result_payload($(last(plan.surface)), $c_sym.err_value, $free_expr))
-            end)) : _payload_decode_expr(plan, c_sym, free_expr))
-        end
-    end
-    call = if payload_body !== nothing
-        # The payload branch builds its own body; the return-contract lookups
-        # below cannot describe a `Result<..>` spelling and would raise (#268).
-        nothing
-    elseif method.returns_boxed_struct
-        # Constructors and `Self`-returning methods allocate, so the object is
-        # bound to the generation that ran the call (#277).
-        target = @_emitted(:(($ptr_sym, $channel_sym, $free_sym, $alive_sym, $free_channel_sym) =
-                       _ctor_target($cache_sym, $wrapper_name, $(ffi_struct_free_symbol(info.ffi_name)); borrows = $borrows)))
-        @_emitted(:($struct_name(call_rust_function($ptr_sym, Ptr{Cvoid}, $(all_args...)),
-                       $free_sym, $release_alive, $free_channel_sym)))
-    elseif ffi_owned_string_return(c)
-        target = @_emitted(:(($ptr_sym, $channel_sym, $free_sym) = _call_target($cache_sym, $wrapper_name, $(c.free_symbol); borrows = $borrows)))
-        @_emitted(:(_call_rust_owned_string_ptr($ptr_sym, $free_sym, $(all_args...))))
-    elseif ffi_borrowed_string_return(c)
-        @_emitted(:(_call_rust_borrowed_string_ptr($ptr_sym, $(all_args...))))
-    else
-        julia_ret_type = _emitted_type(ffi_return_symbol_or_throw(method.return_type, method.return_abi,
-                                                    _ffi_context(method, struct_name_str)))
-        @_emitted(:(call_rust_function($ptr_sym, $julia_ret_type, $(all_args...))))
-    end
-    # The wrapper object itself is kept alive for the whole call as well: a
-    # borrowed `&str` result points into the Rust object, which the finalizer
-    # of a temporary `self` could otherwise free mid-call.
-    payload_body === nothing && !method.is_static && pushfirst!(preserved, _emitter_local("self"))
-    method_label = "$(struct_name_str)::$(method_name)"
-    body = payload_body !== nothing ? payload_body : @_emitted quote
-        $(_crate_target_bindings(bindings, frame, target)...)
-        _guard_panic($(_in_callback_frame(frame, _quote_preserved(preserved, call))), $channel_sym, $method_label)
-    end
 
-    definition = if method.is_static && method.is_constructor
-        # Static constructor - returns the wrapper struct
-        @_emitted quote
-            function $struct_name($(arg_syms...))
-                $body
-            end
-        end
-    elseif method.is_static
-        # A static method dispatches on the type — `shout(Labeler, s)` for
-        # `Labeler::shout` — so it can never share a method table with a free
-        # function or another struct's static method of the same name (#323).
-        # The bare `shout(s)` form is kept only while no such name exists.
-        # The delegator names its own arguments: an argument called like the
-        # method (`fn scale(scale)`) or like the struct would otherwise shadow
-        # the function or the type inside the forwarding body.
-        dargs = [_emitter_local(string("arg", i)) for i in eachindex(arg_syms)]
-        bare_def = bare ?
-            @_emitted(:($method_name($(dargs...)) = $method_name($struct_name, $(dargs...)))) :
-            nothing
-        @_emitted quote
-            function $method_name(::Type{$struct_name}, $(arg_syms...))
-                $body
-            end
-            $bare_def
-            export $method_name
-        end
-    else
-        @_emitted quote
-            function $method_name(rustcall′self::$struct_name, $(arg_syms...))
-                _check_not_freed(rustcall′self, $struct_name_str)
-                $body
-            end
-            export $method_name
-        end
-    end
+    receiver = _classify_method_receiver(method)
+    ptr_sym = _generated_local("func_ptr", method.arg_names)
+    channel_sym = _generated_local("panic_channel", method.arg_names)
+    free_sym = _generated_local("free_ptr", method.arg_names)
+    free_channel_sym = _generated_local("free_panic_channel", method.arg_names)
+    alive_sym = _generated_local("alive", method.arg_names)
+    release_alive = _python_owned_handle(info) ? @_emitted(:(Ref(true))) : alive_sym
+    cache_sym = _target_cache_name(:m, wrapper_name)
+    borrows = _crate_call_borrows(method; receiver =
+        _python_owned_handle(info) ? nothing : _emitter_local("self"))
+
+    ctx = _CrateMethodEmitContext(
+        info, method, struct_name, struct_name_str, method_name,
+        "$(struct_name_str)::$(method_name)", wrapper_name, helper_owner,
+        Any[bindings...], _crate_method_preserved(receiver, preserved),
+        _crate_method_all_args(receiver, converted_args), frame,
+        cache_sym, borrows, ptr_sym, channel_sym, free_sym, free_channel_sym,
+        alive_sym, release_alive,
+    )
+    predefs, body = _emit_crate_method_body(spec, ctx)
+    definition = _emit_crate_method_definition(
+        receiver, struct_name, struct_name_str, method_name, arg_syms, body; bare = bare,
+    )
     # The call site's snapshot cache, declared at module scope beside the
     # wrapper that uses it (#253). One per method: the branches above are
     # alternatives, so exactly one of them ever runs against this cache.
-    Expr(:block, _target_cache_const(:m, wrapper_name), predefs..., definition)
+    return Expr(:block, _target_cache_const(:m, wrapper_name), predefs..., definition)
 end
 
 """
@@ -965,50 +1039,41 @@ struct MethodPayloadPlan
     free_symbol::String
 end
 
-"""
-    _method_payload_plan(info, method, helper_owner) -> MethodPayloadPlan
-
-The `CResult_<Struct>_<method>` / `COption_<Struct>_<method>` mirror of one
-method, shared by the in-memory `@rust_crate` emitter and the source-text one so
-the two cannot describe the same aggregate differently.
-
-`helper_owner` is what the wrapper's owned-string buffer is named after — the
-struct for a method wrapped next to its struct, `<Struct>_<method>` for one
-whose wrapper declares its own buffers — and is the only thing that differs
-between the flavours. The caller takes it from the manifest
-(`_method_string_owner`, #342).
-"""
-function _method_payload_plan(info::RustStructInfo, method::RustMethod,
+function _method_payload_plan(::_ResultReturnSpec, info::RustStructInfo, method::RustMethod,
                               helper_owner::AbstractString;
                               strict::Symbol = _ffi_strict())
     ctx = _ffi_context(method, info.name)
-    if method.return_kind === :result
-        ok_t, ok_slot = method.ok_abi == "boxed" ?
-            (_emitted_type(Symbol(julia_struct_name(info))), _emitted_type(:(Ptr{Cvoid}))) :
-            _emitted_type(ffi_payload_symbols(method.ok_type, method.ok_abi, ctx;
-                                            position = "Ok payload", strict = strict))
-        err_t, err_slot = _emitted_type(ffi_payload_symbols(method.err_type, method.err_abi, ctx;
-                                              position = "Err payload", strict = strict))
-        name = Symbol("CResult_", julia_struct_name(info), "_", julia_method_name(method))
-        definition = @_emitted quote
-            # RustCall's own mirror of the extractor's `#[repr(C)]` aggregate,
-            # so it carries the by-value layout assertion in its supertype
-            # (#245).
-            struct $name <: FFIByValue
-                is_ok::UInt8
-                ok_value::$ok_slot
-                err_value::$err_slot
-            end
+    ok_t, ok_slot = method.ok_abi == "boxed" ?
+        (_emitted_type(Symbol(julia_struct_name(info))), _emitted_type(:(Ptr{Cvoid}))) :
+        _emitted_type(ffi_payload_symbols(method.ok_type, method.ok_abi, ctx;
+                                        position = "Ok payload", strict = strict))
+    err_t, err_slot = _emitted_type(ffi_payload_symbols(method.err_type, method.err_abi, ctx;
+                                          position = "Err payload", strict = strict))
+    name = Symbol("CResult_", julia_struct_name(info), "_", julia_method_name(method))
+    definition = @_emitted quote
+        # RustCall's own mirror of the extractor's `#[repr(C)]` aggregate,
+        # so it carries the by-value layout assertion in its supertype
+        # (#245).
+        struct $name <: FFIByValue
+            is_ok::UInt8
+            ok_value::$ok_slot
+            err_value::$err_slot
         end
-        source = """
+    end
+    source = """
 struct $name <: rustcall′RustCall.FFIByValue
     is_ok::rustcall′Base.UInt8
     ok_value::$(_emitted_source(ok_slot))
     err_value::$(_emitted_source(err_slot))
 end"""
-        free = _payload_free_symbol(helper_owner, (method.ok_abi, method.err_abi))
-        return MethodPayloadPlan(:result, name, definition, source, (ok_t, err_t), free)
-    end
+    free = _payload_free_symbol(helper_owner, (method.ok_abi, method.err_abi))
+    return MethodPayloadPlan(:result, name, definition, source, (ok_t, err_t), free)
+end
+
+function _method_payload_plan(::_OptionReturnSpec, info::RustStructInfo, method::RustMethod,
+                              helper_owner::AbstractString;
+                              strict::Symbol = _ffi_strict())
+    ctx = _ffi_context(method, info.name)
     inner_t, inner_slot =
         _emitted_type(ffi_payload_symbols(method.inner_type, method.inner_abi, ctx;
                             position = "Some payload", strict = strict))
@@ -1028,20 +1093,45 @@ end"""
     return MethodPayloadPlan(:option, name, definition, source, (inner_t, nothing), free)
 end
 
+"""
+    _method_payload_plan(info, method, helper_owner) -> MethodPayloadPlan
+
+The `CResult_<Struct>_<method>` / `COption_<Struct>_<method>` mirror of one
+method, shared by the in-memory `@rust_crate` emitter and the source-text one so
+the two cannot describe the same aggregate differently.
+
+`helper_owner` is what the wrapper's owned-string buffer is named after — the
+struct for a method wrapped next to its struct, `<Struct>_<method>` for one
+whose wrapper declares its own buffers — and is the only thing that differs
+between the flavours. The caller takes it from the manifest
+(`_method_string_owner`, #342).
+"""
+function _method_payload_plan(info::RustStructInfo, method::RustMethod,
+                              helper_owner::AbstractString;
+                              strict::Symbol = _ffi_strict())
+    return _method_payload_plan(
+        _classify_payload_return(method.return_kind), info, method, helper_owner;
+        strict = strict,
+    )
+end
+
 # The expression that turns the aggregate bound to `c_sym` into a
 # `RustResult` / `RustOption`. Only the active payload is decoded, and only it
 # is released (#268).
-function _payload_decode_expr(plan::MethodPayloadPlan, c_sym::Symbol, free_expr)
-    if plan.kind === :result
-        ok_t, err_t = plan.surface
-        return @_emitted quote
-            if $c_sym.is_ok == 1
-                RustResult{$ok_t, $err_t}(true, _result_payload($ok_t, $c_sym.ok_value, $free_expr))
-            else
-                RustResult{$ok_t, $err_t}(false, _result_payload($err_t, $c_sym.err_value, $free_expr))
-            end
+function _payload_decode_expr(::_ResultReturnSpec, plan::MethodPayloadPlan,
+                              c_sym::Symbol, free_expr)
+    ok_t, err_t = plan.surface
+    return @_emitted quote
+        if $c_sym.is_ok == 1
+            RustResult{$ok_t, $err_t}(true, _result_payload($ok_t, $c_sym.ok_value, $free_expr))
+        else
+            RustResult{$ok_t, $err_t}(false, _result_payload($err_t, $c_sym.err_value, $free_expr))
         end
     end
+end
+
+function _payload_decode_expr(::_OptionReturnSpec, plan::MethodPayloadPlan,
+                              c_sym::Symbol, free_expr)
     inner_t, _ = plan.surface
     return @_emitted quote
         if $c_sym.is_some == 1
@@ -1051,6 +1141,9 @@ function _payload_decode_expr(plan::MethodPayloadPlan, c_sym::Symbol, free_expr)
         end
     end
 end
+
+_payload_decode_expr(plan::MethodPayloadPlan, c_sym::Symbol, free_expr) =
+    _payload_decode_expr(_classify_payload_return(plan.kind), plan, c_sym, free_expr)
 
 """
     _generate_py_result_method_wrapper(info, method, ...) -> Expr
@@ -1068,6 +1161,7 @@ function _generate_py_result_method_wrapper(info::RustStructInfo, method::RustMe
     struct_name_str = julia_struct_name(info)
     struct_name = Symbol(struct_name_str)
     method_name = Symbol(julia_method_name(method))
+    receiver = _classify_method_receiver(method)
     boxed = method.returns_boxed_struct
     ok_julia_type, ok_slot_type, is_unit = boxed ?
         (struct_name, @_emitted(:(Ptr{Cvoid})), false) :
@@ -1084,10 +1178,8 @@ function _generate_py_result_method_wrapper(info::RustStructInfo, method::RustMe
     free_channel_sym = _generated_local("free_panic_channel", method.arg_names)
     release_alive = _python_owned_handle(info) ? @_emitted(:(Ref(true))) : alive_sym
 
-    all_args = Any[]
-    method.is_static || push!(all_args, @_emitted(:(getfield(rustcall′self, :ptr))))
-    append!(all_args, converted_args)
-    method.is_static || pushfirst!(preserved, _emitter_local("self"))
+    all_args = _crate_method_all_args(receiver, converted_args)
+    all_preserved = _crate_method_preserved(receiver, preserved)
     method_label = "$(struct_name_str)::$(method_name)"
     payload_free = _payload_free_symbol(helper_owner, (method.ok_abi,))
     cache_sym = _target_cache_name(:m, wrapper_name)
@@ -1113,7 +1205,7 @@ function _generate_py_result_method_wrapper(info::RustStructInfo, method::RustMe
 
     body = @_emitted quote
         $(_crate_target_bindings(bindings, frame, target)...)
-        $c_sym = $(_in_callback_frame(frame, _quote_preserved(preserved,
+        $c_sym = $(_in_callback_frame(frame, _quote_preserved(all_preserved,
                                     @_emitted(:(call_rust_function($ptr_sym, $c_result_struct_name,
                                                          $(all_args...)))))))
         _guard_panic($c_sym, $channel_sym, $method_label, $free_expr)
@@ -1135,41 +1227,10 @@ function _generate_py_result_method_wrapper(info::RustStructInfo, method::RustMe
         end
     end
 
-    if method.is_static && method.is_constructor
-        @_emitted quote
-            $declaration
-            function $struct_name($(arg_syms...))
-                $body
-            end
-        end
-    elseif method.is_static
-        # Type-dispatched, bare form only without a name collision (#323); see
-        # `_generate_crate_method_wrapper`.
-        # The delegator names its own arguments: an argument called like the
-        # method (`fn scale(scale)`) or like the struct would otherwise shadow
-        # the function or the type inside the forwarding body.
-        dargs = [_emitter_local(string("arg", i)) for i in eachindex(arg_syms)]
-        bare_def = bare ?
-            @_emitted(:($method_name($(dargs...)) = $method_name($struct_name, $(dargs...)))) :
-            nothing
-        @_emitted quote
-            $declaration
-            function $method_name(::Type{$struct_name}, $(arg_syms...))
-                $body
-            end
-            $bare_def
-            export $method_name
-        end
-    else
-        @_emitted quote
-            $declaration
-            function $method_name(rustcall′self::$struct_name, $(arg_syms...))
-                _check_not_freed(rustcall′self, $struct_name_str)
-                $body
-            end
-            export $method_name
-        end
-    end
+    definition = _emit_crate_method_definition(
+        receiver, struct_name, struct_name_str, method_name, arg_syms, body; bare = bare,
+    )
+    return Expr(:block, declaration, definition)
 end
 
 function _generate_crate_field_accessor(info::RustStructInfo, field_name::String, field_type::String)

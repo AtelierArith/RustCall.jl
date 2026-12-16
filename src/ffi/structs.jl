@@ -561,6 +561,320 @@ function _inline_method_target_bindings(bindings, frame, snapshot)
     return result
 end
 
+function _classify_method_receiver(m::RustMethod)::AbstractMethodReceiver
+    m.is_static && m.is_constructor && return _ConstructorReceiver()
+    m.is_static && return _StaticReceiver()
+    return _InstanceReceiver()
+end
+
+function _classify_method_return(m::RustMethod, owner::AbstractString)::AbstractReturnSpec
+    m.return_kind === :py_result && return _PyResultReturnSpec()
+    m.return_kind === :result && m.ok_abi == "boxed" && return _BoxedResultReturnSpec()
+    m.return_kind === :result && return _ResultReturnSpec()
+    m.return_kind === :option && return _OptionReturnSpec()
+    m.returns_boxed_struct && return _BoxedStructReturnSpec()
+    return _classify_contract_return(_ffi_method_return(m, owner))
+end
+
+_classify_inline_method_return(::_ConstructorReceiver, m::RustMethod, ::AbstractString)::AbstractReturnSpec =
+    m.return_kind === :result && m.ok_abi == "boxed" ? _BoxedResultReturnSpec() : _BoxedStructReturnSpec()
+
+_classify_inline_method_return(::AbstractMethodReceiver, m::RustMethod, owner::AbstractString)::AbstractReturnSpec =
+    _classify_method_return(m, owner)
+
+_inline_receiver_lib(::AbstractMethodReceiver, wrapper_name::AbstractString) =
+    :(RustCall.module_symbol_library(@__MODULE__, $wrapper_name))
+_inline_receiver_lib(::_InstanceReceiver, ::AbstractString) = :(self.lib_name)
+
+_inline_receiver_args(::AbstractMethodReceiver) = ()
+_inline_receiver_args(::_InstanceReceiver) = (:(self.ptr),)
+
+_inline_receiver_preserved(::AbstractMethodReceiver, preserved) = preserved
+_inline_receiver_preserved(::_InstanceReceiver, preserved) = (:self, preserved...)
+
+_inline_receiver_is_static(::AbstractMethodReceiver) = true
+_inline_receiver_is_static(::_InstanceReceiver) = false
+
+_inline_receiver_self_ptr(::AbstractMethodReceiver) = :C_NULL
+_inline_receiver_self_ptr(::_InstanceReceiver) = :(self.ptr)
+
+function _inline_payload_details(::_ResultReturnSpec, m::RustMethod, owner::AbstractString, ctx)
+    ok_t, ok_slot = ffi_payload_symbols(m.ok_type, m.ok_abi, ctx; position = "Ok payload")
+    err_t, err_slot = ffi_payload_symbols(m.err_type, m.err_abi, ctx; position = "Err payload")
+    aggregate = :(RustCall.CResultType{$ok_slot, $err_slot})
+    free_sym = _payload_free_symbol(owner, (m.ok_abi, m.err_abi))
+    decode = (c, tgt) -> :(RustCall.convert_c_result_to_rust_result($c, $ok_t, $err_t, $tgt.free_ptr))
+    return (aggregate, free_sym, decode)
+end
+
+function _inline_payload_details(::_OptionReturnSpec, m::RustMethod, owner::AbstractString, ctx)
+    inner_t, inner_slot = ffi_payload_symbols(m.inner_type, m.inner_abi, ctx; position = "Some payload")
+    aggregate = :(RustCall.COptionType{$inner_slot})
+    free_sym = _payload_free_symbol(owner, (m.inner_abi,))
+    decode = (c, tgt) -> :(RustCall.convert_c_option_to_rust_option($c, $inner_t, $tgt.free_ptr))
+    return (aggregate, free_sym, decode)
+end
+
+function _inline_method_payload_body(spec::Union{_ResultReturnSpec, _OptionReturnSpec},
+                                     info::RustStructInfo, m::RustMethod,
+                                     wrapper_name::AbstractString, bindings, preserved,
+                                     call_args, frame, lib, leading_args)
+    ctx = _ffi_context(m, info.name)
+    owner = _method_string_owner(m, info.ffi_name)
+    aggregate, free_sym, decode = _inline_payload_details(spec, m, owner, ctx)
+    label = string(info.name, "::", m.name)
+    tgt = gensym("target")
+    c = gensym("payload")
+    borrows = _inline_method_borrows(m)
+    return quote
+        $(_inline_method_target_bindings(bindings, frame,
+            :($tgt = RustCall._check_inline_call_borrows(
+                RustCall.resolve_call_target($lib, $wrapper_name; free_symbol = $free_sym), $borrows;
+                slice_symbol = $(_uses_slice_ffi(m) ? wrapper_name : ""),
+                optional_symbol = $(_uses_optional_owner_ffi(m) ? wrapper_name : ""))))...)
+        $c = $(_in_callback_frame(frame, :(GC.@preserve $(preserved...) RustCall.call_rust_function(
+            $tgt.func_ptr, $aggregate, $(leading_args...), $(call_args...)))))
+        # The `panicked()` sentinel carries an uninitialized payload, so the
+        # channel is read before anything is decoded (#244).
+        RustCall.check_rust_panic_ptr($tgt.channel, $label, $c, $tgt.free_ptr)
+        $(decode(c, tgt))
+    end
+end
+
+function _emit_inline_method_body(::_BoxedResultReturnSpec, receiver::AbstractMethodReceiver,
+                                  info::RustStructInfo, m::RustMethod,
+                                  wrapper_name::AbstractString, esc_struct, bindings,
+                                  preserved, call_args, frame, borrows)
+    return _inline_boxed_result_body(
+        info, m, wrapper_name, esc_struct, bindings,
+        _inline_receiver_preserved(receiver, preserved), call_args, frame,
+        _inline_receiver_lib(receiver, wrapper_name), _inline_receiver_args(receiver),
+    )
+end
+
+function _emit_inline_method_body(spec::Union{_ResultReturnSpec, _OptionReturnSpec},
+                                  receiver::AbstractMethodReceiver,
+                                  info::RustStructInfo, m::RustMethod,
+                                  wrapper_name::AbstractString, esc_struct, bindings,
+                                  preserved, call_args, frame, borrows)
+    return _inline_method_payload_body(
+        spec, info, m, wrapper_name, bindings,
+        _inline_receiver_preserved(receiver, preserved), call_args, frame,
+        _inline_receiver_lib(receiver, wrapper_name), _inline_receiver_args(receiver),
+    )
+end
+
+function _emit_inline_method_body(::_BoxedStructReturnSpec, receiver::AbstractMethodReceiver,
+                                  info::RustStructInfo, m::RustMethod,
+                                  wrapper_name::AbstractString, esc_struct, bindings,
+                                  preserved, call_args, frame, borrows)
+    lib_expr = _inline_receiver_lib(receiver, wrapper_name)
+    leading_args = _inline_receiver_args(receiver)
+    all_preserved = _inline_receiver_preserved(receiver, preserved)
+    struct_stem = info.ffi_name
+    return quote
+        $(bindings...)
+        lib = $lib_expr
+        ptr, tgt = $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_constructor(
+            lib, $wrapper_name, $struct_stem, $(leading_args...), $(call_args...);
+            borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
+            optional_owner_args = $(_uses_optional_owner_ffi(m))))))
+        return $esc_struct(ptr, tgt.lib_name, tgt.free_ptr, tgt.alive, tgt.free_channel)
+    end
+end
+
+function _emit_inline_method_body(spec::_OwnedStringReturnSpec, receiver::AbstractMethodReceiver,
+                                  info::RustStructInfo, m::RustMethod,
+                                  wrapper_name::AbstractString, esc_struct, bindings,
+                                  preserved, call_args, frame, borrows)
+    lib_expr = _inline_receiver_lib(receiver, wrapper_name)
+    leading_args = _inline_receiver_args(receiver)
+    all_preserved = _inline_receiver_preserved(receiver, preserved)
+    free_fn = spec.free_symbol
+    return quote
+        $(bindings...)
+        lib = $lib_expr
+        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_owned_string(
+            lib, $wrapper_name, $free_fn, $(leading_args...), $(call_args...);
+            borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
+            optional_owner_args = $(_uses_optional_owner_ffi(m))))))
+    end
+end
+
+function _emit_inline_method_body(::_BorrowedStringReturnSpec, receiver::AbstractMethodReceiver,
+                                  info::RustStructInfo, m::RustMethod,
+                                  wrapper_name::AbstractString, esc_struct, bindings,
+                                  preserved, call_args, frame, borrows)
+    lib_expr = _inline_receiver_lib(receiver, wrapper_name)
+    leading_args = _inline_receiver_args(receiver)
+    all_preserved = _inline_receiver_preserved(receiver, preserved)
+    return quote
+        $(bindings...)
+        lib = $lib_expr
+        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_borrowed_string(
+            lib, $wrapper_name, $(leading_args...), $(call_args...);
+            borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
+            optional_owner_args = $(_uses_optional_owner_ffi(m))))))
+    end
+end
+
+function _emit_inline_method_body(::AbstractReturnSpec, receiver::AbstractMethodReceiver,
+                                  info::RustStructInfo, m::RustMethod,
+                                  wrapper_name::AbstractString, esc_struct, bindings,
+                                  preserved, call_args, frame, borrows)
+    jl_ret_type = ffi_return_type_or_throw(
+        m.return_type, m.return_abi, _ffi_context(m, julia_struct_name(info)),
+    )
+    lib_expr = _inline_receiver_lib(receiver, wrapper_name)
+    all_preserved = _inline_receiver_preserved(receiver, preserved)
+    self_ptr = _inline_receiver_self_ptr(receiver)
+    is_static = _inline_receiver_is_static(receiver)
+    return quote
+        $(bindings...)
+        lib = $lib_expr
+        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_method(
+            lib, $wrapper_name, $self_ptr, $jl_ret_type, $(call_args...);
+            is_static = $is_static, borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
+            optional_owner_args = $(_uses_optional_owner_ffi(m))))))
+    end
+end
+
+function _emit_inline_method_definition(::_ConstructorReceiver, fname, esc_struct,
+                                        struct_name_str::String, esc_args, body;
+                                        emit_bare::Bool = false)
+    return quote
+        function (::Type{$esc_struct})($(esc_args...))
+            $body
+        end
+    end
+end
+
+function _emit_inline_method_definition(::_StaticReceiver, fname, esc_struct,
+                                        struct_name_str::String, esc_args, body;
+                                        emit_bare::Bool = false)
+    def = quote
+        function $fname(::Type{$esc_struct}, $(esc_args...))
+            $body
+        end
+    end
+    if !emit_bare
+        return def
+    end
+    dargs = [Symbol("__rustcall_arg", i) for i in eachindex(esc_args)]
+    return Expr(:block, def, :($fname($(dargs...)) = $fname($esc_struct, $(dargs...))))
+end
+
+function _emit_inline_method_definition(::_InstanceReceiver, fname, esc_struct,
+                                        struct_name_str::String, esc_args, body;
+                                        emit_bare::Bool = false)
+    return quote
+        function $fname(self::$esc_struct, $(esc_args...))
+            RustCall.check_not_freed(self, $struct_name_str)
+            $body
+        end
+    end
+end
+
+abstract type AbstractInlineFieldSpec end
+
+struct _InlineOwnedStringField <: AbstractInlineFieldSpec
+    getter::String
+    free_symbol::String
+end
+
+struct _InlineBorrowedStringField <: AbstractInlineFieldSpec
+    getter::String
+end
+
+struct _InlinePlainField <: AbstractInlineFieldSpec
+    getter::String
+    julia_type::Type
+end
+
+function _inline_field_spec(spec::_OwnedStringReturnSpec, info::RustStructInfo,
+                            field_name::String, ::String)::AbstractInlineFieldSpec
+    return _InlineOwnedStringField(info.field_getters[field_name], spec.free_symbol)
+end
+
+function _inline_field_spec(::_BorrowedStringReturnSpec, info::RustStructInfo,
+                            field_name::String, ::String)::AbstractInlineFieldSpec
+    return _InlineBorrowedStringField(info.field_getters[field_name])
+end
+
+function _inline_field_spec(::AbstractReturnSpec, info::RustStructInfo,
+                            field_name::String, field_type::String)::AbstractInlineFieldSpec
+    julia_type = ffi_return_type_or_throw(
+        field_type,
+        get(info.field_abis, field_name, ""),
+        _ffi_field_context(info, field_name, field_type);
+        position = _ffi_field_position(info, field_name),
+    )
+    return _InlinePlainField(info.field_getters[field_name], julia_type)
+end
+
+function _read_inline_field(spec::_InlineOwnedStringField, self)
+    lib = getfield(self, :lib_name)::String
+    ptr = getfield(self, :ptr)::Ptr{Cvoid}
+    return GC.@preserve self _call_rust_owned_string(lib, spec.getter, spec.free_symbol, ptr)
+end
+
+function _read_inline_field(spec::_InlineBorrowedStringField, self)
+    lib = getfield(self, :lib_name)::String
+    ptr = getfield(self, :ptr)::Ptr{Cvoid}
+    return GC.@preserve self _call_rust_borrowed_string(lib, spec.getter, ptr)
+end
+
+function _read_inline_field(spec::_InlinePlainField, self)
+    lib = getfield(self, :lib_name)::String
+    ptr = getfield(self, :ptr)::Ptr{Cvoid}
+    target = resolve_call_target(lib, spec.getter)
+    return guard_rust_panic_ptr(
+        GC.@preserve(self, call_rust_function(target.func_ptr, spec.julia_type, ptr)),
+        target.channel,
+        spec.getter,
+    )
+end
+
+function _write_inline_field!(::_InlineOwnedStringField, self, setter_name::String, value)
+    lib = getfield(self, :lib_name)::String
+    ptr = getfield(self, :ptr)::Ptr{Cvoid}
+    text = ffi_string_argument(value, "value", setter_name)
+    target = resolve_call_target(lib, setter_name)
+    GC.@preserve self text begin
+        guard_rust_panic_ptr(
+            call_rust_function(target.func_ptr, Cvoid, ptr, pointer(text), Csize_t(ncodeunits(text))),
+            target.channel,
+            setter_name,
+        )
+    end
+    return value
+end
+
+function _write_inline_field!(spec::_InlinePlainField, self, setter_name::String, value)
+    lib = getfield(self, :lib_name)::String
+    ptr = getfield(self, :ptr)::Ptr{Cvoid}
+    converted = convert(spec.julia_type, value)
+    target = resolve_call_target(lib, setter_name)
+    guard_rust_panic_ptr(
+        GC.@preserve(self, call_rust_function(target.func_ptr, Cvoid, ptr, converted)),
+        target.channel,
+        setter_name,
+    )
+    return value
+end
+
+function _write_inline_field!(::_InlineBorrowedStringField, self, setter_name::String, value)
+    lib = getfield(self, :lib_name)::String
+    ptr = getfield(self, :ptr)::Ptr{Cvoid}
+    target = resolve_call_target(lib, setter_name)
+    guard_rust_panic_ptr(
+        GC.@preserve(self, call_rust_function(target.func_ptr, Cvoid, ptr, value)),
+        target.channel,
+        setter_name,
+    )
+    return value
+end
+
 """
     _inline_boxed_result_body(info, m, wrapper_name, esc_struct, bindings, preserved,
                               call_args, frame, lib, leading_args) -> Expr
@@ -952,8 +1266,7 @@ function emit_julia_definitions(info::RustStructInfo; colliding::Set{String} = S
             continue
         end
 
-        is_ctor = m.is_constructor
-
+        receiver = _classify_method_receiver(m)
         arg_names = [Symbol(an) for an in m.arg_names]
         esc_args = [esc(a) for a in arg_names]
 
@@ -964,158 +1277,32 @@ function emit_julia_definitions(info::RustStructInfo; colliding::Set{String} = S
         bindings, preserved, expanded_call_args, frame =
             _string_arg_plan(m, esc; receiver = :self)
         borrows = _inline_method_borrows(m)
-
-        if m.is_static
-            if is_ctor && m.return_kind === :result && m.ok_abi == "boxed"
-                push!(exprs, quote
-                    function (::Type{$esc_struct})($(esc_args...))
-                        $(_inline_boxed_result_body(info, m, wrapper_name, esc_struct, bindings,
-                              preserved, expanded_call_args, frame,
-                              :(RustCall.module_symbol_library(@__MODULE__, $wrapper_name)), ()))
-                    end
-                end)
-            elseif is_ctor
-                push!(exprs, quote
-                    function (::Type{$esc_struct})($(esc_args...))
-                        $(bindings...)
-                        # The defining module's library, as for a free
-                        # function: never the session's last-compiled one,
-                        # and restored first when this is the first call into
-                        # a precompiled caller (#443).
-                        lib = RustCall.module_symbol_library(@__MODULE__, $wrapper_name)
-                        # One snapshot for the whole construction: the wrapper
-                        # that allocates, its panic channel, and the destructor
-                        # and liveness flag the object will carry (#277).
-                        ptr, tgt = $(_in_callback_frame(frame, :(GC.@preserve $(preserved...) _call_rust_constructor(lib, $wrapper_name, $struct_stem, $(expanded_call_args...); borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                        return $esc_struct(ptr, tgt.lib_name, tgt.free_ptr, tgt.alive, tgt.free_channel)
-                    end
-                end)
-            elseif m.return_kind === :result || m.return_kind === :option
-                push!(exprs, _inline_method_payload_wrapper(
-                    info, m, fname, wrapper_name, esc_args, bindings, preserved,
-                    expanded_call_args; self = nothing, static_type = esc_struct, frame))
-            else
-                mc = _ffi_method_return(m, _method_string_owner(m, struct_stem))
-                if ffi_owned_string_return(mc)
-                    free_fn = mc.free_symbol
-                    push!(exprs, quote
-                        function $fname(::Type{$esc_struct}, $(esc_args...))
-                            $(bindings...)
-                            lib = RustCall.module_symbol_library(@__MODULE__, $wrapper_name)
-                            return $(_in_callback_frame(frame, :(GC.@preserve $(preserved...) _call_rust_owned_string(lib, $wrapper_name, $free_fn, $(expanded_call_args...); borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                        end
-                    end)
-                elseif ffi_borrowed_string_return(mc)
-                    push!(exprs, quote
-                        function $fname(::Type{$esc_struct}, $(esc_args...))
-                            $(bindings...)
-                            lib = RustCall.module_symbol_library(@__MODULE__, $wrapper_name)
-                            return $(_in_callback_frame(frame, :(GC.@preserve $(preserved...) _call_rust_borrowed_string(lib, $wrapper_name, $(expanded_call_args...); borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                        end
-                    end)
-                else
-                    # The concrete `Type` is resolved here, at macro-expansion
-                    # time, and spliced into the call — no Symbol travels to
-                    # run time to be re-resolved through a second table (#276).
-                    jl_ret_type = ffi_return_type_or_throw(m.return_type, m.return_abi,
-                                                           _ffi_context(m, struct_name_str))
-                    push!(exprs, quote
-                        function $fname(::Type{$esc_struct}, $(esc_args...))
-                            $(bindings...)
-                            lib = RustCall.module_symbol_library(@__MODULE__, $wrapper_name)
-                            return $(_in_callback_frame(frame, :(GC.@preserve $(preserved...) _call_rust_method(lib, $wrapper_name, C_NULL, $jl_ret_type, $(expanded_call_args...); is_static = true, borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                        end
-                    end)
-                end
-            end
-            # A static method dispatches on the type — `shout(Labeler, s)` —
-            # so it cannot share a method table with a free `#[julia] fn` of
-            # the block or another struct's static method; the bare `shout(s)`
-            # form is a delegator, emitted only while no such name exists
-            # (#323). Constructors are `Labeler(...)` and never collide.
-            if !is_ctor && !(julia_method_name(m) in colliding)
-                # Hygienic (unescaped) argument names: an argument called like
-                # the method or the struct must not shadow them in the body.
-                dargs = [Symbol("__rustcall_arg", i) for i in eachindex(esc_args)]
-                push!(exprs, :($fname($(dargs...)) = $fname($esc_struct, $(dargs...))))
-            end
-        elseif m.return_kind === :result || m.return_kind === :option
-            push!(exprs, _inline_method_payload_wrapper(
-                info, m, fname, wrapper_name, esc_args, bindings, preserved,
-                expanded_call_args; self = esc_struct, frame))
-        else
-            mc = _ffi_method_return(m, _method_string_owner(m, struct_stem))
-            if ffi_owned_string_return(mc)
-                free_fn = mc.free_symbol
-                push!(exprs, quote
-                    function $fname(self::$esc_struct, $(esc_args...))
-                        RustCall.check_not_freed(self, $struct_name_str)
-                        $(bindings...)
-                        return $(_in_callback_frame(frame, :(GC.@preserve self $(preserved...) _call_rust_owned_string(self.lib_name, $wrapper_name, $free_fn, self.ptr, $(expanded_call_args...); borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                    end
-                end)
-            elseif ffi_borrowed_string_return(mc)
-                push!(exprs, quote
-                    function $fname(self::$esc_struct, $(esc_args...))
-                        RustCall.check_not_freed(self, $struct_name_str)
-                        $(bindings...)
-                        return $(_in_callback_frame(frame, :(GC.@preserve self $(preserved...) _call_rust_borrowed_string(self.lib_name, $wrapper_name, self.ptr, $(expanded_call_args...); borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                    end
-                end)
-            else
-                # The manifest says whether the wrapper boxes the result
-                # (`Method.returns_boxed_struct`, schema 4); Julia no longer
-                # re-derives it by comparing the spelling against "Self".
-                is_ctor_ret = m.returns_boxed_struct
-                # A boxed result is a handle, bound below to the generation
-                # that allocated it; its spelling (`Self`) is not a contract
-                # position, and resolving it as one refused every
-                # `Self`-returning instance method at expansion (#454).
-                jl_ret_type = is_ctor_ret ? Ptr{Cvoid} :
-                    ffi_return_type_or_throw(m.return_type, m.return_abi,
-                                             _ffi_context(m, struct_name_str))
-                push!(exprs, quote
-                    function $fname(self::$esc_struct, $(esc_args...))
-                        RustCall.check_not_freed(self, $struct_name_str)
-                        $(bindings...)
-                        if $is_ctor_ret
-                            # A `Self`-returning method allocates, so its result
-                            # is bound to the generation that ran it, exactly
-                            # like a constructor (#277).
-                            res, tgt = $(_in_callback_frame(frame, :(GC.@preserve self $(preserved...) _call_rust_constructor(self.lib_name, $wrapper_name, $struct_stem, self.ptr, $(expanded_call_args...); borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                            return $esc_struct(res, tgt.lib_name, tgt.free_ptr, tgt.alive, tgt.free_channel)
-                        else
-                            return $(_in_callback_frame(frame, :(GC.@preserve self $(preserved...) _call_rust_method(self.lib_name, $wrapper_name, self.ptr, $jl_ret_type, $(expanded_call_args...); is_static = false, borrows = $borrows, slice_args = $(_uses_slice_ffi(m)), optional_owner_args = $(_uses_optional_owner_ffi(m))))))
-                        end
-                    end
-                end)
-            end
-        end
+        spec = _classify_inline_method_return(receiver, m, _method_string_owner(m, struct_stem))
+        body = _emit_inline_method_body(
+            spec, receiver, info, m, wrapper_name, esc_struct, bindings,
+            preserved, expanded_call_args, frame, borrows,
+        )
+        push!(exprs, _emit_inline_method_definition(
+            receiver, fname, esc_struct, struct_name_str, esc_args, body;
+            emit_bare = !(julia_method_name(m) in colliding),
+        ))
     end
 
     # 3. Add field accessors if derive(JuliaStruct) is present
     if info.has_derive_julia_struct && !isempty(info.fields)
-        # Build field accessor mappings
-        # `(getter symbol, how to read it, free symbol, C slot type)`. The
-        # read kind and the free symbol come from the contract, so nothing here
-        # re-derives them from the Rust spelling at run time (#246, #249).
-        field_getters = Dict{Symbol, Tuple{String, Symbol, String, Type}}()
+        # Build typed field accessor descriptors from the FFI contract, so
+        # nothing re-derives read/write kinds from Rust spellings at run time
+        # (#246, #249).
+        field_getters = Dict{Symbol, AbstractInlineFieldSpec}()
         field_setters = Dict{Symbol, String}()
 
         for (field_name, field_type) in info.fields
             field_is_accessible(info, field_name) || continue
             field_sym = Symbol(julia_field_name(field_name))
             c = _ffi_field_return(info, field_name, field_type)
-            kind = ffi_owned_string_return(c) ? :owned_string :
-                   ffi_borrowed_string_return(c) ? :borrowed_string : :plain
-            julia_type = kind === :plain ?
-                ffi_return_type_or_throw(field_type, get(info.field_abis, field_name, ""),
-                                         _ffi_field_context(info, field_name, field_type);
-                                         position = _ffi_field_position(info, field_name)) :
-                Any
-            free_symbol = c.free_symbol === nothing ? "" : c.free_symbol
-            field_getters[field_sym] = (info.field_getters[field_name], kind, free_symbol,
-                                        julia_type)
+            field_getters[field_sym] = _inline_field_spec(
+                _classify_contract_return(c), info, field_name, field_type,
+            )
             if haskey(info.field_setters, field_name)
                 field_setters[field_sym] = info.field_setters[field_name]
             end
@@ -1150,21 +1337,7 @@ function emit_julia_definitions(info::RustStructInfo; colliding::Set{String} = S
                 # Check if it's a field
                 if haskey(field_info, field)
                     RustCall.check_not_freed(self, $struct_name_str)
-                    getter_name, read_kind, free_symbol, field_type = field_info[field]
-                    lib = self.lib_name
-                    if read_kind === :owned_string
-                        return GC.@preserve self _call_rust_owned_string(lib, getter_name, free_symbol, self.ptr)
-                    elseif read_kind === :borrowed_string
-                        return GC.@preserve self _call_rust_borrowed_string(lib, getter_name, self.ptr)
-                    else
-                        # One snapshot, and the accessor is inside the panic
-                        # boundary like every other call (#244, #277).
-                        target = RustCall.resolve_call_target(lib, getter_name)
-                        return RustCall.guard_rust_panic_ptr(
-                            GC.@preserve(self,
-                                call_rust_function(target.func_ptr, field_type, self.ptr)),
-                            target.channel, getter_name)
-                    end
+                    return RustCall._read_inline_field(field_info[field], self)
                 # Check if it's a method
                 elseif field in method_names_set
                     $(method_accessors...)
@@ -1181,34 +1354,10 @@ function emit_julia_definitions(info::RustStructInfo; colliding::Set{String} = S
                 field_setters_map = $(QuoteNode(field_setters))
                 if haskey(field_setters_map, field)
                     RustCall.check_not_freed(self, $struct_name_str)
-                    setter_name = field_setters_map[field]
-                    lib = self.lib_name
                     field_info = $(QuoteNode(field_getters))
-                    if field_info[field][2] === :owned_string
-                        text = RustCall.ffi_string_argument(value, "value", setter_name)
-                        target = RustCall.resolve_call_target(lib, setter_name)
-                        GC.@preserve self text begin
-                            RustCall.guard_rust_panic_ptr(
-                                call_rust_function(target.func_ptr, Cvoid, self.ptr, pointer(text), Csize_t(ncodeunits(text))),
-                                target.channel, setter_name)
-                        end
-                        return value
-                    end
-                    # Convert to the field's slot type first, exactly as the
-                    # `@rust_crate` setter does (`_crate_field_write`):
-                    # `call_rust_function` derives the `ccall` signature from
-                    # the argument's runtime type, so `obj.x = 1` on an `f64`
-                    # field would put an `Int64` in an integer register while
-                    # Rust reads a float one (#460). The type is the one the
-                    # getter reads the field back as.
-                    converted = field_info[field][2] === :plain ?
-                        convert(field_info[field][4], value) : value
-                    target = RustCall.resolve_call_target(lib, setter_name)
-                    RustCall.guard_rust_panic_ptr(
-                        GC.@preserve(self,
-                            call_rust_function(target.func_ptr, Cvoid, self.ptr, converted)),
-                        target.channel, setter_name)
-                    return value
+                    return RustCall._write_inline_field!(
+                        field_info[field], self, field_setters_map[field], value,
+                    )
                 else
                     return setfield!(self, field, value)
                 end
@@ -1258,85 +1407,23 @@ function _inline_method_payload_wrapper(info::RustStructInfo, m::RustMethod, fna
                                         preserved, call_args; self = nothing,
                                         static_type = nothing,
                                         frame::Union{Nothing, Symbol} = nothing)
-    if m.return_kind === :result && m.ok_abi == "boxed"
-        # `Result<Self, E>` (#564): the `Ok` value is an owned handle.
-        if self === nothing
-            static_type === nothing && throw(ArgumentError("a static method needs `static_type`"))
-            inner = _inline_boxed_result_body(info, m, wrapper_name, static_type, bindings,
-                preserved, call_args, frame,
-                :(RustCall.module_symbol_library(@__MODULE__, $wrapper_name)), ())
-            return quote
-                function $fname(::Type{$static_type}, $(esc_args...))
-                    $inner
-                end
-            end
-        end
-        inner = _inline_boxed_result_body(info, m, wrapper_name, self, bindings,
-            (:self, preserved...), call_args, frame, :(self.lib_name), (:(self.ptr),))
-        return quote
-            function $fname(self::$self, $(esc_args...))
-                RustCall.check_not_freed(self, $(julia_struct_name(info)))
-                $inner
-            end
-        end
-    end
-    ctx = _ffi_context(m, info.name)
-    # The manifest says which buffers this wrapper uses: the struct's when it
-    # was emitted next to the struct, its own when it was emitted at a
-    # `#[julia] impl` block in another module (#342).
-    owner = _method_string_owner(m, info.ffi_name)
-    if m.return_kind === :result
-        ok_t, ok_slot = ffi_payload_symbols(m.ok_type, m.ok_abi, ctx; position = "Ok payload")
-        err_t, err_slot = ffi_payload_symbols(m.err_type, m.err_abi, ctx; position = "Err payload")
-        aggregate = :(RustCall.CResultType{$ok_slot, $err_slot})
-        free_sym = _payload_free_symbol(owner, (m.ok_abi, m.err_abi))
-        decode = (c, tgt) ->
-            :(RustCall.convert_c_result_to_rust_result($c, $ok_t, $err_t, $tgt.free_ptr))
-    else
-        inner_t, inner_slot = ffi_payload_symbols(m.inner_type, m.inner_abi, ctx;
-                                                  position = "Some payload")
-        aggregate = :(RustCall.COptionType{$inner_slot})
-        free_sym = _payload_free_symbol(owner, (m.inner_abi,))
-        decode = (c, tgt) ->
-            :(RustCall.convert_c_option_to_rust_option($c, $inner_t, $tgt.free_ptr))
-    end
-    label = string(info.name, "::", m.name)
-    tgt = gensym("target")
-    c = gensym("payload")
-    borrows = _inline_method_borrows(m)
-    body(lib, leading_args, preserve) = quote
-        $(_inline_method_target_bindings(bindings, frame,
-            :($tgt = RustCall._check_inline_call_borrows(
-                RustCall.resolve_call_target($lib, $wrapper_name; free_symbol = $free_sym), $borrows;
-                slice_symbol = $(_uses_slice_ffi(m) ? wrapper_name : ""), optional_symbol = $(_uses_optional_owner_ffi(m) ? wrapper_name : ""))))...)
-        $c = $(_in_callback_frame(frame, :(GC.@preserve $(preserve...) RustCall.call_rust_function(
-            $tgt.func_ptr, $aggregate, $(leading_args...), $(call_args...)))))
-        # The `panicked()` sentinel carries an uninitialized payload, so the
-        # channel is read before anything is decoded (#244).
-        RustCall.check_rust_panic_ptr($tgt.channel, $label, $c, $tgt.free_ptr)
-        $(decode(c, tgt))
-    end
-    if self === nothing
-        # A static method dispatches on the type (#323); the bare form, when
-        # there is one, is a delegator emitted by `emit_julia_definitions`.
+    receiver = self === nothing ? _StaticReceiver() : _InstanceReceiver()
+    target_type = if self === nothing
         static_type === nothing && throw(ArgumentError("a static method needs `static_type`"))
-        # Like the static branches of `emit_julia_definitions`: the defining
-        # module's own library, restored first if this is the first call
-        # into a precompiled caller (#443).
-        inner = body(:(RustCall.module_symbol_library(@__MODULE__, $wrapper_name)), (), preserved)
-        return quote
-            function $fname(::Type{$static_type}, $(esc_args...))
-                $inner
-            end
-        end
+        static_type
+    else
+        self
     end
-    inner = body(:(self.lib_name), (:(self.ptr),), (:self, preserved...))
-    return quote
-        function $fname(self::$self, $(esc_args...))
-            RustCall.check_not_freed(self, $(julia_struct_name(info)))
-            $inner
-        end
-    end
+    spec = (m.return_kind === :result && m.ok_abi == "boxed") ?
+        _BoxedResultReturnSpec() : _classify_payload_return(m.return_kind)
+    body = _emit_inline_method_body(
+        spec, receiver, info, m, wrapper_name, target_type, bindings,
+        preserved, call_args, frame, _inline_method_borrows(m),
+    )
+    return _emit_inline_method_definition(
+        receiver, fname, target_type, julia_struct_name(info), esc_args, body;
+        emit_bare = false,
+    )
 end
 
 # ============================================================================
