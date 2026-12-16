@@ -319,6 +319,49 @@ end
 # ============================================================================
 
 """
+    AbstractRustOwned{T}
+
+Abstract supertype for Rust-owned heap wrappers (`RustBox{T}`, `RustRc{T}`,
+`RustArc{T}`, and `RustVec{T}`) backed by the Rust helpers library.
+Shared lifecycle operations (`is_valid`, `is_dropped`, `drop!`,
+`Base.unsafe_convert`, and `Base.cconvert`) dispatch on this hierarchy.
+"""
+abstract type AbstractRustOwned{T} end
+
+"""
+    AbstractRustSmartPtr{T} <: AbstractRustOwned{T}
+
+Abstract supertype for single-pointer Rust ownership wrappers (`RustBox{T}`,
+`RustRc{T}`, and `RustArc{T}`).
+"""
+abstract type AbstractRustSmartPtr{T} <: AbstractRustOwned{T} end
+
+"""
+    AbstractRustRefCounted{T} <: AbstractRustSmartPtr{T}
+
+Abstract supertype for reference-counted Rust smart pointers (`RustRc{T}` and
+`RustArc{T}`) that support `clone`.
+"""
+abstract type AbstractRustRefCounted{T} <: AbstractRustSmartPtr{T} end
+
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, x::AbstractRustOwned) = x.ptr
+Base.cconvert(::Type{Ptr{Cvoid}}, x::AbstractRustOwned) = x
+
+"""
+    is_valid(x::AbstractRustOwned) -> Bool
+
+Check if an ownership wrapper is still valid (not dropped and not null).
+"""
+is_valid(x::AbstractRustOwned) = !x.dropped && x.ptr != C_NULL
+
+"""
+    is_dropped(x::AbstractRustOwned) -> Bool
+
+Check if an ownership type has been dropped.
+"""
+is_dropped(x::AbstractRustOwned) = x.dropped
+
+"""
     RustBox{T}
 
 Represents Rust's `Box<T>` type - a heap-allocated value with single ownership.
@@ -341,7 +384,7 @@ value = deref(box)
 drop!(box)
 ```
 """
-mutable struct RustBox{T}
+mutable struct RustBox{T} <: AbstractRustSmartPtr{T}
     ptr::Ptr{Cvoid}
     dropped::Bool
     const drop_lock::ReentrantLock
@@ -349,22 +392,12 @@ mutable struct RustBox{T}
     const free_ptr::Ptr{Cvoid}
     const alive::Base.RefValue{Bool}
 
-    function RustBox{T}(ptr::Ptr{Cvoid}, target = _ownership_drop_target(T, :box)) where {T}
+    function RustBox{T}(ptr::Ptr{Cvoid}, target = _ownership_drop_target(RustBox{T})) where {T}
         box = new{T}(ptr, false, ReentrantLock(), Threads.Atomic{Bool}(false), target...)
         finalizer(_finalize_ownership!, box)
         return box
     end
 end
-
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, b::RustBox) = b.ptr
-Base.cconvert(::Type{Ptr{Cvoid}}, b::RustBox) = b
-
-"""
-    is_valid(box::RustBox) -> Bool
-
-Check if a RustBox is still valid (not dropped and not null).
-"""
-is_valid(box::RustBox) = !box.dropped && box.ptr != C_NULL
 
 """
     RustRc{T}
@@ -380,7 +413,7 @@ Multiple `RustRc` instances can share ownership of the same data.
 # Note
 `Rc<T>` is not thread-safe. For multi-threaded scenarios, use `RustArc{T}`.
 """
-mutable struct RustRc{T}
+mutable struct RustRc{T} <: AbstractRustRefCounted{T}
     ptr::Ptr{Cvoid}
     dropped::Bool
     const drop_lock::ReentrantLock
@@ -388,15 +421,12 @@ mutable struct RustRc{T}
     const free_ptr::Ptr{Cvoid}
     const alive::Base.RefValue{Bool}
 
-    function RustRc{T}(ptr::Ptr{Cvoid}, target = _ownership_drop_target(T, :rc)) where {T}
+    function RustRc{T}(ptr::Ptr{Cvoid}, target = _ownership_drop_target(RustRc{T})) where {T}
         rc = new{T}(ptr, false, ReentrantLock(), Threads.Atomic{Bool}(false), target...)
         finalizer(_finalize_ownership!, rc)
         return rc
     end
 end
-
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, r::RustRc) = r.ptr
-Base.cconvert(::Type{Ptr{Cvoid}}, r::RustRc) = r
 
 """
     RustArc{T}
@@ -423,7 +453,7 @@ arc2 = clone(arc)
 end
 ```
 """
-mutable struct RustArc{T}
+mutable struct RustArc{T} <: AbstractRustRefCounted{T}
     ptr::Ptr{Cvoid}
     dropped::Bool
     const drop_lock::ReentrantLock
@@ -431,19 +461,12 @@ mutable struct RustArc{T}
     const free_ptr::Ptr{Cvoid}
     const alive::Base.RefValue{Bool}
 
-    function RustArc{T}(ptr::Ptr{Cvoid}, target = _ownership_drop_target(T, :arc)) where {T}
+    function RustArc{T}(ptr::Ptr{Cvoid}, target = _ownership_drop_target(RustArc{T})) where {T}
         arc = new{T}(ptr, false, ReentrantLock(), Threads.Atomic{Bool}(false), target...)
         finalizer(_finalize_ownership!, arc)
         return arc
     end
 end
-
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, a::RustArc) = a.ptr
-Base.cconvert(::Type{Ptr{Cvoid}}, a::RustArc) = a
-
-# is_valid for reference-counted types
-is_valid(rc::RustRc) = !rc.dropped && rc.ptr != C_NULL
-is_valid(arc::RustArc) = !arc.dropped && arc.ptr != C_NULL
 
 """
     RustVec{T}
@@ -471,7 +494,7 @@ length(vec)  # => len
 julia_arr = collect(vec)
 ```
 """
-mutable struct RustVec{T}
+mutable struct RustVec{T} <: AbstractRustOwned{T}
     ptr::Ptr{Cvoid}
     len::UInt
     cap::UInt
@@ -482,7 +505,7 @@ mutable struct RustVec{T}
     const alive::Base.RefValue{Bool}
 
     function RustVec{T}(ptr::Ptr{Cvoid}, len::UInt, cap::UInt,
-                        target = _ownership_drop_target(T, :vec)) where {T}
+                        target = _ownership_drop_target(RustVec{T})) where {T}
         isbitstype(T) || error("RustVec only supports isbits types, got $T")
         vec = new{T}(ptr, len, cap, false, ReentrantLock(), Threads.Atomic{Bool}(false), target...)
         finalizer(_finalize_ownership!, vec)
@@ -490,14 +513,8 @@ mutable struct RustVec{T}
     end
 end
 
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::RustVec) = v.ptr
-Base.cconvert(::Type{Ptr{Cvoid}}, v::RustVec) = v
-
 # Implement length for RustVec
 Base.length(v::RustVec) = Int(v.len)
-
-# is_valid for RustVec
-is_valid(v::RustVec) = !v.dropped && v.ptr != C_NULL
 
 """
     RustSlice{T}
@@ -764,31 +781,3 @@ end
 
 # Note: Type-specific constructors are not needed because
 # the generic RustVec(v::Vector{T}) handles type inference automatically
-
-# ============================================================================
-# Utility functions for ownership types
-# ============================================================================
-
-"""
-    drop!(x::Union{RustBox, RustRc, RustArc, RustVec})
-
-Drop an ownership type, calling the appropriate Rust-side drop function
-if the Rust helpers library is loaded. This is a fallback definition that
-will be overridden by the type-specific `drop!` methods in `memory.jl`
-once it is loaded. The fallback only marks the object as dropped without
-freeing Rust memory.
-"""
-function drop!(x::Union{RustBox, RustRc, RustArc, RustVec})
-    lock(x.drop_lock) do
-        x.dropped = true
-        x.ptr = C_NULL
-    end
-    return nothing
-end
-
-"""
-    is_dropped(x::Union{RustBox, RustRc, RustArc, RustVec}) -> Bool
-
-Check if an ownership type has been dropped.
-"""
-is_dropped(x::Union{RustBox, RustRc, RustArc, RustVec}) = x.dropped

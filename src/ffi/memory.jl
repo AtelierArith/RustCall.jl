@@ -10,22 +10,31 @@ const RUST_HELPERS_LIB = _state_view(:rust_helpers_lib,
 # Resolve only at construction, never from a finalizer. A raw-pointer wrapper
 # may have no supported helper; it still captures an inert target rather than
 # trying to discover a library during GC.
-function _ownership_drop_target(::Type{T}, kind::Symbol,
-                                lib = get_rust_helpers_lib()) where {T}
+_ownership_type_for_kind(::Type{T}, kind::Symbol) where {T} =
+    kind === :box ? RustBox{T} :
+    kind === :rc ? RustRc{T} :
+    kind === :arc ? RustArc{T} :
+    kind === :vec ? RustVec{T} :
+    throw(ArgumentError("Unsupported ownership kind: :$kind"))
+
+function _ownership_drop_target(::Type{O},
+                                lib::Union{Ptr{Cvoid}, Nothing} = get_rust_helpers_lib()) where {O <: AbstractRustOwned}
     lib === nothing && return (Ptr{Cvoid}(C_NULL), Ref(false))
-    symbol = kind === :box ? _rust_box_drop_symbol(T) :
-             kind === :rc ? _rust_rc_drop_symbol(T) :
-             kind === :arc ? _rust_arc_drop_symbol(T) : _rust_vec_drop_symbol(T)
+    symbol = _ownership_drop_symbol(O)
     symbol === nothing && return (Ptr{Cvoid}(C_NULL), Ref(false))
     pointer = Libdl.dlsym(lib, symbol; throw_error=false)
     pointer === nothing && return (Ptr{Cvoid}(C_NULL), Ref(false))
-    alive = lock(REGISTRY_LOCK) do
+    alive = (lock(REGISTRY_LOCK) do
         alive_ref_for_handle(lib, "rustcall_helpers")
-    end
+    end)::Base.RefValue{Bool}
     return (pointer, alive)
 end
 
-function _ownership_free(x::Union{RustBox,RustRc,RustArc}, pointer::Ptr{Cvoid})
+_ownership_drop_target(::Type{T}, kind::Symbol,
+                       lib::Union{Ptr{Cvoid}, Nothing} = get_rust_helpers_lib()) where {T} =
+    _ownership_drop_target(_ownership_type_for_kind(T, kind), lib)
+
+function _ownership_free(x::AbstractRustSmartPtr, pointer::Ptr{Cvoid})
     ccall(x.free_ptr, Cvoid, (Ptr{Cvoid},), pointer)
     return nothing
 end
@@ -97,25 +106,28 @@ const DEFERRED_DROPS_LOCK = STATE.lock
 # This prevents unbounded memory growth when the Rust helpers library is unavailable.
 const MAX_DEFERRED_DROPS = _state_view(:max_deferred_drops, Ref{Int}(1000))
 
+function _enqueue_deferred_drop!(entry::DeferredDrop)
+    should_flush = lock(DEFERRED_DROPS_LOCK) do
+        queue = _state_value(DEFERRED_DROPS)::DeferredDropQueue
+        _state_mutate_storage!(queue.entries, :push!, entry)
+        return length(queue.entries) >= (MAX_DEFERRED_DROPS[]::Int)
+    end
+    if should_flush
+        @warn "Deferred drop queue reached $(MAX_DEFERRED_DROPS[]) entries, attempting flush" maxlog=5
+        flush_deferred_drops()
+    end
+    @warn "Deferring drop for $(entry.type_name) at $(entry.ptr) — Rust helpers library unavailable. " *
+          "Build with: using Pkg; Pkg.build(\"RustCall\")" maxlog=10
+end
+
 """
     _defer_drop(ptr::Ptr{Cvoid}, type_name::String, drop_symbol::Symbol)
 
 Record a pointer for deferred deallocation when the Rust helpers library becomes available.
 If the queue exceeds `MAX_DEFERRED_DROPS`, attempts a flush first.
 """
-function _defer_drop(ptr::Ptr{Cvoid}, type_name::String, drop_symbol::Symbol)
-    should_flush = lock(DEFERRED_DROPS_LOCK) do
-        queue = _state_value(DEFERRED_DROPS)
-        _state_mutate_storage!(queue.entries, :push!, DeferredDrop(ptr, type_name, drop_symbol))
-        return length(queue.entries) >= MAX_DEFERRED_DROPS[]
-    end
-    if should_flush
-        @warn "Deferred drop queue reached $(MAX_DEFERRED_DROPS[]) entries, attempting flush" maxlog=5
-        flush_deferred_drops()
-    end
-    @warn "Deferring drop for $type_name at $ptr — Rust helpers library unavailable. " *
-          "Build with: using Pkg; Pkg.build(\"RustCall\")" maxlog=10
-end
+_defer_drop(ptr::Ptr{Cvoid}, type_name::String, drop_symbol::Symbol) =
+    _enqueue_deferred_drop!(DeferredDrop(ptr, type_name, drop_symbol))
 
 """
     _defer_vec_drop(ptr::Ptr{Cvoid}, len::UInt, cap::UInt, type_name::String, drop_symbol::Symbol)
@@ -123,19 +135,8 @@ end
 Record a RustVec pointer for deferred deallocation (needs len/cap for CRustVec reconstruction).
 If the queue exceeds `MAX_DEFERRED_DROPS`, attempts a flush first.
 """
-function _defer_vec_drop(ptr::Ptr{Cvoid}, len::UInt, cap::UInt, type_name::String, drop_symbol::Symbol)
-    should_flush = lock(DEFERRED_DROPS_LOCK) do
-        queue = _state_value(DEFERRED_DROPS)
-        _state_mutate_storage!(queue.entries, :push!, DeferredDrop(ptr, type_name, drop_symbol, len, cap, true))
-        return length(queue.entries) >= MAX_DEFERRED_DROPS[]
-    end
-    if should_flush
-        @warn "Deferred drop queue reached $(MAX_DEFERRED_DROPS[]) entries, attempting flush" maxlog=5
-        flush_deferred_drops()
-    end
-    @warn "Deferring drop for $type_name at $ptr — Rust helpers library unavailable. " *
-          "Build with: using Pkg; Pkg.build(\"RustCall\")" maxlog=10
-end
+_defer_vec_drop(ptr::Ptr{Cvoid}, len::UInt, cap::UInt, type_name::String, drop_symbol::Symbol) =
+    _enqueue_deferred_drop!(DeferredDrop(ptr, type_name, drop_symbol, len, cap, true))
 
 """
     get_deferred_drop_count() -> Int
@@ -161,7 +162,7 @@ function flush_deferred_drops()
     end
 
     drops = lock(DEFERRED_DROPS_LOCK) do
-        queue = _state_value(DEFERRED_DROPS)
+        queue = _state_value(DEFERRED_DROPS)::DeferredDropQueue
         d = copy(queue.entries)
         _state_mutate_storage!(queue.entries, :empty!)
         d
@@ -190,7 +191,8 @@ function flush_deferred_drops()
 
     if !isempty(failed)
         lock(DEFERRED_DROPS_LOCK) do
-            _state_mutate_storage!(_state_value(DEFERRED_DROPS).entries, :prepend!, failed)
+            queue = _state_value(DEFERRED_DROPS)::DeferredDropQueue
+            _state_mutate_storage!(queue.entries, :prepend!, failed)
         end
     end
 
@@ -249,7 +251,7 @@ The message names the operation and the one command that fixes it, because
 must install Rust, rebuild the package, or restart Julia.
 """
 function require_rust_helpers(operation::AbstractString)
-    lib = RUST_HELPERS_LIB[]
+    lib = get_rust_helpers_lib()
     lib === nothing && throw(RustError("""
         $(operation) needs the RustCall ownership helper library, which is not loaded.
 
@@ -272,7 +274,7 @@ This library provides FFI functions for Box, Rc, Arc operations.
 Returns nothing if the library is not available.
 """
 function get_rust_helpers_lib()
-    return RUST_HELPERS_LIB[]
+    return RUST_HELPERS_LIB[]::Union{Ptr{Cvoid}, Nothing}
 end
 
 """
@@ -404,168 +406,206 @@ function try_load_rust_helpers()
 end
 
 # ============================================================================
-# Type-dispatch helpers for Rust helper symbols
+# Type-dispatch helpers for Rust helper symbols and ccall signatures
 # ============================================================================
 
-# Box<T> supports Bool in addition to numeric primitives.
-_rust_box_new_symbol(::Type{Int32}) = :rust_box_new_i32
-_rust_box_new_symbol(::Type{Int64}) = :rust_box_new_i64
-_rust_box_new_symbol(::Type{Float32}) = :rust_box_new_f32
-_rust_box_new_symbol(::Type{Float64}) = :rust_box_new_f64
-_rust_box_new_symbol(::Type{Bool}) = :rust_box_new_bool
-_rust_box_new_symbol(::Type{T}) where {T} = error("Unsupported type for RustBox: $T")
+const _RustNumericHelperType = Union{Int32, Int64, Float32, Float64}
+const _RustBoxHelperType = Union{_RustNumericHelperType, Bool}
 
-_rust_box_drop_symbol(::Type{Int32}) = :rust_box_drop_i32
-_rust_box_drop_symbol(::Type{Int64}) = :rust_box_drop_i64
-_rust_box_drop_symbol(::Type{Float32}) = :rust_box_drop_f32
-_rust_box_drop_symbol(::Type{Float64}) = :rust_box_drop_f64
-_rust_box_drop_symbol(::Type{Bool}) = :rust_box_drop_bool
+_rust_helper_type_suffix(::Type{Int32}) = :i32
+_rust_helper_type_suffix(::Type{Int64}) = :i64
+_rust_helper_type_suffix(::Type{Float32}) = :f32
+_rust_helper_type_suffix(::Type{Float64}) = :f64
+_rust_helper_type_suffix(::Type{Bool}) = :bool
+_rust_helper_type_suffix(::Type) = nothing
+
+_ownership_helper_prefix(::Type{<:RustBox}) = :rust_box
+_ownership_helper_prefix(::Type{<:RustRc}) = :rust_rc
+_ownership_helper_prefix(::Type{<:RustArc}) = :rust_arc
+_ownership_helper_prefix(::Type{<:RustVec}) = :rust_vec
+
+_ownership_label(::Type{<:RustBox}) = "RustBox"
+_ownership_label(::Type{<:RustRc}) = "RustRc"
+_ownership_label(::Type{<:RustArc}) = "RustArc"
+_ownership_label(::Type{<:RustVec}) = "RustVec"
+
+# Box<T> supports Bool in addition to numeric primitives.
+_ownership_supported_eltype(::Type{<:RustBox}) = _RustBoxHelperType
+_ownership_supported_eltype(::Type{<:AbstractRustOwned}) = _RustNumericHelperType
+
 # No typed helper, no drop. The helpers library used to export an untyped
 # `rust_box_drop`, which freed a `Box<c_void>` — a 1-byte layout with no
 # destructor — so handing it a `Box<T>` of any real `T` was undefined
-# behaviour (#460); it is gone since #463. Like `RustRc` /
-# `RustArc`, an unsupported `T` has no drop target and is never freed from
-# Julia; `RustBox{T}(value)` refuses such a `T` up front
-# (`_rust_box_new_symbol`).
-_rust_box_drop_symbol(::Type) = nothing
+# behaviour (#460); it is gone since #463. Like `RustRc` / `RustArc`, an
+# unsupported `T` has no drop target and is never freed from Julia;
+# `RustBox{T}(value)` refuses such a `T` up front (`_ownership_new_symbol`).
+function _ownership_drop_symbol(::Type{O}) where {T, O <: AbstractRustOwned{T}}
+    T <: _ownership_supported_eltype(O) || return nothing
+    suffix = _rust_helper_type_suffix(T)
+    suffix === nothing && return nothing
+    return Symbol(_ownership_helper_prefix(O), :_drop_, suffix)
+end
+_ownership_drop_symbol(::Type) = nothing
 
-_rust_rc_new_symbol(::Type{Int32}) = :rust_rc_new_i32
-_rust_rc_new_symbol(::Type{Int64}) = :rust_rc_new_i64
-_rust_rc_new_symbol(::Type{Float32}) = :rust_rc_new_f32
-_rust_rc_new_symbol(::Type{Float64}) = :rust_rc_new_f64
-_rust_rc_new_symbol(::Type{T}) where {T} = error("Unsupported type for RustRc: $T")
+function _ownership_new_symbol(::Type{O}) where {T, O <: AbstractRustSmartPtr{T}}
+    suffix = T <: _ownership_supported_eltype(O) ? _rust_helper_type_suffix(T) : nothing
+    suffix === nothing && error("Unsupported type for $(_ownership_label(O)): $T")
+    return Symbol(_ownership_helper_prefix(O), :_new_, suffix)
+end
 
-_rust_rc_clone_symbol(::Type{Int32}) = :rust_rc_clone_i32
-_rust_rc_clone_symbol(::Type{Int64}) = :rust_rc_clone_i64
-_rust_rc_clone_symbol(::Type{Float32}) = :rust_rc_clone_f32
-_rust_rc_clone_symbol(::Type{Float64}) = :rust_rc_clone_f64
-_rust_rc_clone_symbol(::Type{T}) where {T} = error("Unsupported type for RustRc clone: $T")
+function _ownership_clone_symbol(::Type{O}) where {T, O <: AbstractRustRefCounted{T}}
+    suffix = T <: _ownership_supported_eltype(O) ? _rust_helper_type_suffix(T) : nothing
+    suffix === nothing && error("Unsupported type for $(_ownership_label(O)) clone: $T")
+    return Symbol(_ownership_helper_prefix(O), :_clone_, suffix)
+end
 
-_rust_rc_drop_symbol(::Type{Int32}) = :rust_rc_drop_i32
-_rust_rc_drop_symbol(::Type{Int64}) = :rust_rc_drop_i64
-_rust_rc_drop_symbol(::Type{Float32}) = :rust_rc_drop_f32
-_rust_rc_drop_symbol(::Type{Float64}) = :rust_rc_drop_f64
-_rust_rc_drop_symbol(::Type) = nothing
+function _ownership_vec_symbol(op::Symbol, ::Type{T}, error_context::AbstractString) where {T}
+    suffix = T <: _RustNumericHelperType ? _rust_helper_type_suffix(T) : nothing
+    suffix === nothing && error("Unsupported type for $error_context: $T")
+    return Symbol(:rust_vec_, op, :_, suffix)
+end
 
-_rust_arc_new_symbol(::Type{Int32}) = :rust_arc_new_i32
-_rust_arc_new_symbol(::Type{Int64}) = :rust_arc_new_i64
-_rust_arc_new_symbol(::Type{Float32}) = :rust_arc_new_f32
-_rust_arc_new_symbol(::Type{Float64}) = :rust_arc_new_f64
-_rust_arc_new_symbol(::Type{T}) where {T} = error("Unsupported type for RustArc: $T")
+# Compatibility symbol helpers delegating to orthogonal ownership dispatch.
+_rust_box_new_symbol(::Type{T}) where {T} = _ownership_new_symbol(RustBox{T})
+_rust_box_drop_symbol(::Type{T}) where {T} = _ownership_drop_symbol(RustBox{T})
+_rust_rc_new_symbol(::Type{T}) where {T} = _ownership_new_symbol(RustRc{T})
+_rust_rc_clone_symbol(::Type{T}) where {T} = _ownership_clone_symbol(RustRc{T})
+_rust_rc_drop_symbol(::Type{T}) where {T} = _ownership_drop_symbol(RustRc{T})
+_rust_arc_new_symbol(::Type{T}) where {T} = _ownership_new_symbol(RustArc{T})
+_rust_arc_clone_symbol(::Type{T}) where {T} = _ownership_clone_symbol(RustArc{T})
+_rust_arc_drop_symbol(::Type{T}) where {T} = _ownership_drop_symbol(RustArc{T})
 
-_rust_arc_clone_symbol(::Type{Int32}) = :rust_arc_clone_i32
-_rust_arc_clone_symbol(::Type{Int64}) = :rust_arc_clone_i64
-_rust_arc_clone_symbol(::Type{Float32}) = :rust_arc_clone_f32
-_rust_arc_clone_symbol(::Type{Float64}) = :rust_arc_clone_f64
-_rust_arc_clone_symbol(::Type{T}) where {T} = error("Unsupported type for RustArc clone: $T")
-
-_rust_arc_drop_symbol(::Type{Int32}) = :rust_arc_drop_i32
-_rust_arc_drop_symbol(::Type{Int64}) = :rust_arc_drop_i64
-_rust_arc_drop_symbol(::Type{Float32}) = :rust_arc_drop_f32
-_rust_arc_drop_symbol(::Type{Float64}) = :rust_arc_drop_f64
-_rust_arc_drop_symbol(::Type) = nothing
-
-_rust_vec_new_symbol(::Type{Int32}) = :rust_vec_new_from_array_i32
-_rust_vec_new_symbol(::Type{Int64}) = :rust_vec_new_from_array_i64
-_rust_vec_new_symbol(::Type{Float32}) = :rust_vec_new_from_array_f32
-_rust_vec_new_symbol(::Type{Float64}) = :rust_vec_new_from_array_f64
-_rust_vec_new_symbol(::Type{T}) where {T} =
-    error("Unsupported type for RustVec: $T. Supported types: Int32, Int64, Float32, Float64")
-
-_rust_vec_drop_symbol(::Type{Int32}) = :rust_vec_drop_i32
-_rust_vec_drop_symbol(::Type{Int64}) = :rust_vec_drop_i64
-_rust_vec_drop_symbol(::Type{Float32}) = :rust_vec_drop_f32
-_rust_vec_drop_symbol(::Type{Float64}) = :rust_vec_drop_f64
-_rust_vec_drop_symbol(::Type) = nothing
-
-_rust_vec_get_symbol(::Type{Int32}) = :rust_vec_get_i32
-_rust_vec_get_symbol(::Type{Int64}) = :rust_vec_get_i64
-_rust_vec_get_symbol(::Type{Float32}) = :rust_vec_get_f32
-_rust_vec_get_symbol(::Type{Float64}) = :rust_vec_get_f64
-_rust_vec_get_symbol(::Type{T}) where {T} = error("Unsupported type for RustVec get: $T")
-
-_rust_vec_set_symbol(::Type{Int32}) = :rust_vec_set_i32
-_rust_vec_set_symbol(::Type{Int64}) = :rust_vec_set_i64
-_rust_vec_set_symbol(::Type{Float32}) = :rust_vec_set_f32
-_rust_vec_set_symbol(::Type{Float64}) = :rust_vec_set_f64
-_rust_vec_set_symbol(::Type{T}) where {T} = error("Unsupported type for RustVec set: $T")
-
-_rust_vec_push_symbol(::Type{Int32}) = :rust_vec_push_i32
-_rust_vec_push_symbol(::Type{Int64}) = :rust_vec_push_i64
-_rust_vec_push_symbol(::Type{Float32}) = :rust_vec_push_f32
-_rust_vec_push_symbol(::Type{Float64}) = :rust_vec_push_f64
-_rust_vec_push_symbol(::Type{T}) where {T} = error("Unsupported type for RustVec push: $T")
-
-_rust_vec_copy_symbol(::Type{Int32}) = :rust_vec_copy_to_array_i32
-_rust_vec_copy_symbol(::Type{Int64}) = :rust_vec_copy_to_array_i64
-_rust_vec_copy_symbol(::Type{Float32}) = :rust_vec_copy_to_array_f32
-_rust_vec_copy_symbol(::Type{Float64}) = :rust_vec_copy_to_array_f64
-_rust_vec_copy_symbol(::Type{T}) where {T} = error("Unsupported type for RustVec copy: $T")
+function _rust_vec_new_symbol(::Type{T}) where {T}
+    suffix = T <: _RustNumericHelperType ? _rust_helper_type_suffix(T) : nothing
+    suffix === nothing &&
+        error("Unsupported type for RustVec: $T. Supported types: Int32, Int64, Float32, Float64")
+    return Symbol(:rust_vec_new_from_array_, suffix)
+end
+_rust_vec_drop_symbol(::Type{T}) where {T} = _ownership_drop_symbol(RustVec{T})
+_rust_vec_get_symbol(::Type{T}) where {T} = _ownership_vec_symbol(:get, T, "RustVec get")
+_rust_vec_set_symbol(::Type{T}) where {T} = _ownership_vec_symbol(:set, T, "RustVec set")
+_rust_vec_push_symbol(::Type{T}) where {T} = _ownership_vec_symbol(:push, T, "RustVec push")
+_rust_vec_copy_symbol(::Type{T}) where {T} = _ownership_vec_symbol(:copy_to_array, T, "RustVec copy")
 
 # Concrete ccall signatures for operations that cannot use TypeVars in tuple signatures.
-_ccall_box_new(fn_ptr::Ptr{Cvoid}, value::Int32) = ccall(fn_ptr, Ptr{Cvoid}, (Int32,), value)
-_ccall_box_new(fn_ptr::Ptr{Cvoid}, value::Int64) = ccall(fn_ptr, Ptr{Cvoid}, (Int64,), value)
-_ccall_box_new(fn_ptr::Ptr{Cvoid}, value::Float32) = ccall(fn_ptr, Ptr{Cvoid}, (Float32,), value)
-_ccall_box_new(fn_ptr::Ptr{Cvoid}, value::Float64) = ccall(fn_ptr, Ptr{Cvoid}, (Float64,), value)
-_ccall_box_new(fn_ptr::Ptr{Cvoid}, value::Bool) = ccall(fn_ptr, Ptr{Cvoid}, (Bool,), value)
+for T in (Int32, Int64, Float32, Float64, Bool)
+    @eval _ccall_smart_ptr_new(fn_ptr::Ptr{Cvoid}, value::$T) =
+        ccall(fn_ptr, Ptr{Cvoid}, ($T,), value)
+end
 
-_ccall_rc_new(fn_ptr::Ptr{Cvoid}, value::Int32) = ccall(fn_ptr, Ptr{Cvoid}, (Int32,), value)
-_ccall_rc_new(fn_ptr::Ptr{Cvoid}, value::Int64) = ccall(fn_ptr, Ptr{Cvoid}, (Int64,), value)
-_ccall_rc_new(fn_ptr::Ptr{Cvoid}, value::Float32) = ccall(fn_ptr, Ptr{Cvoid}, (Float32,), value)
-_ccall_rc_new(fn_ptr::Ptr{Cvoid}, value::Float64) = ccall(fn_ptr, Ptr{Cvoid}, (Float64,), value)
+_ccall_box_new(fn_ptr::Ptr{Cvoid}, value::_RustBoxHelperType) = _ccall_smart_ptr_new(fn_ptr, value)
+_ccall_rc_new(fn_ptr::Ptr{Cvoid}, value::_RustNumericHelperType) = _ccall_smart_ptr_new(fn_ptr, value)
+_ccall_arc_new(fn_ptr::Ptr{Cvoid}, value::_RustNumericHelperType) = _ccall_smart_ptr_new(fn_ptr, value)
 
-_ccall_arc_new(fn_ptr::Ptr{Cvoid}, value::Int32) = ccall(fn_ptr, Ptr{Cvoid}, (Int32,), value)
-_ccall_arc_new(fn_ptr::Ptr{Cvoid}, value::Int64) = ccall(fn_ptr, Ptr{Cvoid}, (Int64,), value)
-_ccall_arc_new(fn_ptr::Ptr{Cvoid}, value::Float32) = ccall(fn_ptr, Ptr{Cvoid}, (Float32,), value)
-_ccall_arc_new(fn_ptr::Ptr{Cvoid}, value::Float64) = ccall(fn_ptr, Ptr{Cvoid}, (Float64,), value)
-
-_ccall_vec_new(fn_ptr::Ptr{Cvoid}, data_ptr::Ptr{Int32}, len::Integer) =
-    ccall(fn_ptr, CRustVec, (Ptr{Int32}, UInt), data_ptr, len)
-_ccall_vec_new(fn_ptr::Ptr{Cvoid}, data_ptr::Ptr{Int64}, len::Integer) =
-    ccall(fn_ptr, CRustVec, (Ptr{Int64}, UInt), data_ptr, len)
-_ccall_vec_new(fn_ptr::Ptr{Cvoid}, data_ptr::Ptr{Float32}, len::Integer) =
-    ccall(fn_ptr, CRustVec, (Ptr{Float32}, UInt), data_ptr, len)
-_ccall_vec_new(fn_ptr::Ptr{Cvoid}, data_ptr::Ptr{Float64}, len::Integer) =
-    ccall(fn_ptr, CRustVec, (Ptr{Float64}, UInt), data_ptr, len)
-
-_ccall_vec_get(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, ::Type{Int32}) =
-    ccall(fn_ptr, Int32, (CRustVec, UInt), cvec, index)
-_ccall_vec_get(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, ::Type{Int64}) =
-    ccall(fn_ptr, Int64, (CRustVec, UInt), cvec, index)
-_ccall_vec_get(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, ::Type{Float32}) =
-    ccall(fn_ptr, Float32, (CRustVec, UInt), cvec, index)
-_ccall_vec_get(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, ::Type{Float64}) =
-    ccall(fn_ptr, Float64, (CRustVec, UInt), cvec, index)
-
-_ccall_vec_set(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, value::Int32) =
-    ccall(fn_ptr, UInt8, (CRustVec, UInt, Int32), cvec, index, value)
-_ccall_vec_set(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, value::Int64) =
-    ccall(fn_ptr, UInt8, (CRustVec, UInt, Int64), cvec, index, value)
-_ccall_vec_set(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, value::Float32) =
-    ccall(fn_ptr, UInt8, (CRustVec, UInt, Float32), cvec, index, value)
-_ccall_vec_set(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, value::Float64) =
-    ccall(fn_ptr, UInt8, (CRustVec, UInt, Float64), cvec, index, value)
-
-_ccall_vec_push(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, value::Int32) =
-    ccall(fn_ptr, CRustVec, (CRustVec, Int32), cvec, value)
-_ccall_vec_push(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, value::Int64) =
-    ccall(fn_ptr, CRustVec, (CRustVec, Int64), cvec, value)
-_ccall_vec_push(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, value::Float32) =
-    ccall(fn_ptr, CRustVec, (CRustVec, Float32), cvec, value)
-_ccall_vec_push(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, value::Float64) =
-    ccall(fn_ptr, CRustVec, (CRustVec, Float64), cvec, value)
-
-_ccall_vec_copy(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, dest_ptr::Ptr{Int32}, dest_len::Integer) =
-    Int(ccall(fn_ptr, UInt, (CRustVec, Ptr{Int32}, UInt), cvec, dest_ptr, dest_len))
-_ccall_vec_copy(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, dest_ptr::Ptr{Int64}, dest_len::Integer) =
-    Int(ccall(fn_ptr, UInt, (CRustVec, Ptr{Int64}, UInt), cvec, dest_ptr, dest_len))
-_ccall_vec_copy(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, dest_ptr::Ptr{Float32}, dest_len::Integer) =
-    Int(ccall(fn_ptr, UInt, (CRustVec, Ptr{Float32}, UInt), cvec, dest_ptr, dest_len))
-_ccall_vec_copy(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, dest_ptr::Ptr{Float64}, dest_len::Integer) =
-    Int(ccall(fn_ptr, UInt, (CRustVec, Ptr{Float64}, UInt), cvec, dest_ptr, dest_len))
+for T in (Int32, Int64, Float32, Float64)
+    @eval begin
+        _ccall_vec_new(fn_ptr::Ptr{Cvoid}, data_ptr::Ptr{$T}, len::Integer) =
+            ccall(fn_ptr, CRustVec, (Ptr{$T}, UInt), data_ptr, len)
+        _ccall_vec_get(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, ::Type{$T}) =
+            ccall(fn_ptr, $T, (CRustVec, UInt), cvec, index)
+        _ccall_vec_set(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, index::Integer, value::$T) =
+            ccall(fn_ptr, UInt8, (CRustVec, UInt, $T), cvec, index, value)
+        _ccall_vec_push(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, value::$T) =
+            ccall(fn_ptr, CRustVec, (CRustVec, $T), cvec, value)
+        _ccall_vec_copy(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, dest_ptr::Ptr{$T}, dest_len::Integer) =
+            Int(ccall(fn_ptr, UInt, (CRustVec, Ptr{$T}, UInt), cvec, dest_ptr, dest_len))
+    end
+end
 
 # ============================================================================
-# Box<T> creation and management
+# Shared ownership lifecycle (creation, cloning, and dropping)
+# ============================================================================
+
+function _create_smart_ptr(::Type{O}, value::T) where {T, O <: AbstractRustSmartPtr{T}}
+    lib = require_rust_helpers("Create $(_ownership_label(O))")
+    target = _ownership_drop_target(O, lib)
+    fn_ptr = safe_dlsym(lib, _ownership_new_symbol(O))
+    ptr = _ccall_smart_ptr_new(fn_ptr, value)
+    return O(ptr, target)
+end
+
+_ownership_type_name(::O) where {T, O <: AbstractRustOwned{T}} = "$(_ownership_label(O)){$T}"
+
+_defer_ownership_drop!(x::AbstractRustSmartPtr, drop_sym::Symbol) =
+    _defer_drop(x.ptr, _ownership_type_name(x), drop_sym)
+
+_defer_ownership_drop!(x::RustVec, drop_sym::Symbol) =
+    _defer_vec_drop(x.ptr, UInt(x.len), UInt(x.cap), _ownership_type_name(x), drop_sym)
+
+_ccall_ownership_drop(x::AbstractRustSmartPtr, fn_ptr::Ptr{Cvoid}) =
+    ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), x.ptr)
+
+_ccall_ownership_drop(x::RustVec, fn_ptr::Ptr{Cvoid}) =
+    ccall(fn_ptr, Cvoid, (CRustVec,), CRustVec(x.ptr, x.len, x.cap))
+
+"""
+    drop!(x::AbstractRustOwned)
+
+Drop a Rust ownership wrapper (`RustBox`, `RustRc`, `RustArc`, or `RustVec`),
+invoking its Rust-side destructor or deferring cleanup when the helpers library
+is unavailable. An atomic claim synchronizes with the GC finalizer; `drop_lock`
+serializes explicit drops.
+"""
+function drop!(x::O) where {T, O <: AbstractRustOwned{T}}
+    lock(x.drop_lock) do
+        if x.free_ptr != C_NULL
+            return _finalize_ownership!(x)
+        end
+        Threads.atomic_cas!(x.drop_claimed, false, true) && return nothing
+        if x.dropped
+            @debug "Attempted to drop an already-dropped $(_ownership_type_name(x))"
+            return nothing
+        end
+        if x.ptr == C_NULL
+            return nothing
+        end
+
+        drop_sym = _ownership_drop_symbol(O)
+        if drop_sym === nothing
+            @debug "No Rust drop function for $(_ownership_type_name(x)), marking as dropped"
+            x.dropped = true
+            x.ptr = C_NULL
+            return nothing
+        end
+
+        lib = get_rust_helpers_lib()
+        if lib === nothing
+            _defer_ownership_drop!(x, drop_sym)
+            x.dropped = true
+            return nothing
+        end
+
+        fn_ptr = safe_dlsym(lib, drop_sym)
+        _ccall_ownership_drop(x, fn_ptr)
+
+        x.dropped = true
+        x.ptr = C_NULL
+        return nothing
+    end
+end
+
+"""
+    clone(x::AbstractRustRefCounted)
+
+Clone a reference-counted Rust wrapper (`RustRc` or `RustArc`), incrementing
+its reference count.
+"""
+function clone(x::O) where {T, O <: AbstractRustRefCounted{T}}
+    label = _ownership_label(O)
+    if x.dropped || x.ptr == C_NULL
+        error("Cannot clone a dropped $label")
+    end
+
+    lib = require_rust_helpers("Clone $label")
+    target = _ownership_drop_target(O, lib)
+
+    fn_ptr = safe_dlsym(lib, _ownership_clone_symbol(O))
+    new_ptr = ccall(fn_ptr, Ptr{Cvoid}, (Ptr{Cvoid},), x.ptr)
+    return O(new_ptr, target)
+end
+
+# ============================================================================
+# Box<T>, Rc<T>, Arc<T>, and Vec<T> entry points
 # ============================================================================
 
 """
@@ -574,69 +614,14 @@ _ccall_vec_copy(fn_ptr::Ptr{Cvoid}, cvec::CRustVec, dest_ptr::Ptr{Float64}, dest
 Create a RustBox from a Julia value.
 Automatically calls the appropriate Rust Box::new function.
 """
-function create_rust_box(value::T) where T
-    lib = require_rust_helpers("Create RustBox")
-    target = _ownership_drop_target(T, :box, lib)
-
-    fn_ptr = safe_dlsym(lib, _rust_box_new_symbol(T))
-    ptr = _ccall_box_new(fn_ptr, value)
-    return RustBox{T}(ptr, target)
-end
+create_rust_box(value::T) where {T} = _create_smart_ptr(RustBox{T}, value)
 
 """
     drop_rust_box(box::RustBox{T}) where T
 
 Drop a RustBox, calling the appropriate Rust drop function.
-An atomic claim synchronizes with the GC finalizer; `drop_lock` serializes explicit drops.
 """
-function drop_rust_box(box::RustBox{T}) where T
-    lock(box.drop_lock) do
-        if box.free_ptr != C_NULL
-            return _finalize_ownership!(box)
-        end
-        Threads.atomic_cas!(box.drop_claimed, false, true) && return nothing
-        if box.dropped
-            @debug "Attempted to drop an already-dropped RustBox{$T}"
-            return nothing
-        end
-        if box.ptr == C_NULL
-            return nothing
-        end
-
-        drop_sym = _rust_box_drop_symbol(T)
-        if drop_sym === nothing
-            # Unsupported type — mark as dropped without calling Rust drop;
-            # there is no helper that frees a `Box<T>` for this `T` (#460).
-            @debug "No Rust drop function for RustBox{$T}, marking as dropped"
-            box.dropped = true
-            box.ptr = C_NULL
-            return nothing
-        end
-
-        lib = get_rust_helpers_lib()
-        if lib === nothing
-            _defer_drop(box.ptr, "RustBox{$T}", drop_sym)
-            box.dropped = true
-            return nothing
-        end
-
-        fn_ptr = safe_dlsym(lib, drop_sym)
-        ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), box.ptr)
-
-        box.dropped = true
-        box.ptr = C_NULL
-        return nothing
-    end
-end
-
-# Override drop! for RustBox to call Rust drop
-function drop!(box::RustBox{T}) where T
-    drop_rust_box(box)
-end
-
-# ============================================================================
-# Rc<T> creation and management
-# ============================================================================
+drop_rust_box(box::RustBox) = drop!(box)
 
 """
     create_rust_rc(value::T) -> RustRc{T} where T
@@ -644,86 +629,14 @@ end
 Create a RustRc from a Julia value.
 Automatically calls the appropriate Rust Rc::new function.
 """
-function create_rust_rc(value::T) where T
-    lib = require_rust_helpers("Create RustRc")
-    target = _ownership_drop_target(T, :rc, lib)
-
-    fn_ptr = safe_dlsym(lib, _rust_rc_new_symbol(T))
-    ptr = _ccall_rc_new(fn_ptr, value)
-    return RustRc{T}(ptr, target)
-end
-
-"""
-    clone(rc::RustRc{T}) -> RustRc{T} where T
-
-Clone a RustRc, incrementing the reference count.
-"""
-function clone(rc::RustRc{T}) where T
-    if rc.dropped || rc.ptr == C_NULL
-        error("Cannot clone a dropped RustRc")
-    end
-
-    lib = require_rust_helpers("Clone RustRc")
-    target = _ownership_drop_target(T, :rc, lib)
-
-    fn_ptr = safe_dlsym(lib, _rust_rc_clone_symbol(T))
-    new_ptr = ccall(fn_ptr, Ptr{Cvoid}, (Ptr{Cvoid},), rc.ptr)
-    return RustRc{T}(new_ptr, target)
-end
+create_rust_rc(value::T) where {T} = _create_smart_ptr(RustRc{T}, value)
 
 """
     drop_rust_rc(rc::RustRc{T}) where T
 
 Drop a RustRc, decrementing the reference count.
-An atomic claim synchronizes with the GC finalizer; `drop_lock` serializes explicit drops.
 """
-function drop_rust_rc(rc::RustRc{T}) where T
-    lock(rc.drop_lock) do
-        if rc.free_ptr != C_NULL
-            return _finalize_ownership!(rc)
-        end
-        Threads.atomic_cas!(rc.drop_claimed, false, true) && return nothing
-        if rc.dropped
-            @debug "Attempted to drop an already-dropped RustRc{$T}"
-            return nothing
-        end
-        if rc.ptr == C_NULL
-            return nothing
-        end
-
-        drop_sym = _rust_rc_drop_symbol(T)
-        if drop_sym === nothing
-            # Unsupported type — mark as dropped without calling Rust drop
-            @debug "No Rust drop function for RustRc{$T}, marking as dropped"
-            rc.dropped = true
-            rc.ptr = C_NULL
-            return nothing
-        end
-
-        lib = get_rust_helpers_lib()
-        if lib === nothing
-            _defer_drop(rc.ptr, "RustRc{$T}", drop_sym)
-            rc.dropped = true
-            return nothing
-        end
-
-        fn_ptr = safe_dlsym(lib, drop_sym)
-        ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), rc.ptr)
-
-        rc.dropped = true
-        rc.ptr = C_NULL
-        return nothing
-    end
-end
-
-# Override drop! for RustRc
-function drop!(rc::RustRc{T}) where T
-    drop_rust_rc(rc)
-end
-
-# ============================================================================
-# Arc<T> creation and management
-# ============================================================================
+drop_rust_rc(rc::RustRc) = drop!(rc)
 
 """
     create_rust_arc(value::T) -> RustArc{T} where T
@@ -731,160 +644,26 @@ end
 Create a RustArc from a Julia value.
 Automatically calls the appropriate Rust Arc::new function.
 """
-function create_rust_arc(value::T) where T
-    lib = require_rust_helpers("Create RustArc")
-    target = _ownership_drop_target(T, :arc, lib)
-
-    fn_ptr = safe_dlsym(lib, _rust_arc_new_symbol(T))
-    ptr = _ccall_arc_new(fn_ptr, value)
-    return RustArc{T}(ptr, target)
-end
-
-"""
-    clone(arc::RustArc{T}) -> RustArc{T} where T
-
-Clone a RustArc, incrementing the atomic reference count.
-"""
-function clone(arc::RustArc{T}) where T
-    if arc.dropped || arc.ptr == C_NULL
-        error("Cannot clone a dropped RustArc")
-    end
-
-    lib = require_rust_helpers("Clone RustArc")
-    target = _ownership_drop_target(T, :arc, lib)
-
-    fn_ptr = safe_dlsym(lib, _rust_arc_clone_symbol(T))
-    new_ptr = ccall(fn_ptr, Ptr{Cvoid}, (Ptr{Cvoid},), arc.ptr)
-    return RustArc{T}(new_ptr, target)
-end
+create_rust_arc(value::T) where {T} = _create_smart_ptr(RustArc{T}, value)
 
 """
     drop_rust_arc(arc::RustArc{T}) where T
 
 Drop a RustArc, decrementing the atomic reference count.
-An atomic claim synchronizes with the GC finalizer; `drop_lock` serializes explicit drops.
 """
-function drop_rust_arc(arc::RustArc{T}) where T
-    lock(arc.drop_lock) do
-        if arc.free_ptr != C_NULL
-            return _finalize_ownership!(arc)
-        end
-        Threads.atomic_cas!(arc.drop_claimed, false, true) && return nothing
-        if arc.dropped
-            @debug "Attempted to drop an already-dropped RustArc{$T}"
-            return nothing
-        end
-        if arc.ptr == C_NULL
-            return nothing
-        end
-
-        drop_sym = _rust_arc_drop_symbol(T)
-        if drop_sym === nothing
-            # Unsupported type — mark as dropped without calling Rust drop
-            @debug "No Rust drop function for RustArc{$T}, marking as dropped"
-            arc.dropped = true
-            arc.ptr = C_NULL
-            return nothing
-        end
-
-        lib = get_rust_helpers_lib()
-        if lib === nothing
-            _defer_drop(arc.ptr, "RustArc{$T}", drop_sym)
-            arc.dropped = true
-            return nothing
-        end
-
-        fn_ptr = safe_dlsym(lib, drop_sym)
-        ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), arc.ptr)
-
-        arc.dropped = true
-        arc.ptr = C_NULL
-        return nothing
-    end
-end
-
-# Override drop! for RustArc
-function drop!(arc::RustArc{T}) where T
-    drop_rust_arc(arc)
-end
-
-# ============================================================================
-# Convenience constructors
-# ============================================================================
-
-# RustBox constructors
-RustBox(value::Int32) = create_rust_box(value)
-RustBox(value::Int64) = create_rust_box(value)
-RustBox(value::Float32) = create_rust_box(value)
-RustBox(value::Float64) = create_rust_box(value)
-RustBox(value::Bool) = create_rust_box(value)
-
-# RustRc constructors
-RustRc(value::Int32) = create_rust_rc(value)
-RustRc(value::Int64) = create_rust_rc(value)
-RustRc(value::Float32) = create_rust_rc(value)
-RustRc(value::Float64) = create_rust_rc(value)
-
-# RustArc constructors
-RustArc(value::Int32) = create_rust_arc(value)
-RustArc(value::Int64) = create_rust_arc(value)
-RustArc(value::Float32) = create_rust_arc(value)
-RustArc(value::Float64) = create_rust_arc(value)
-
-# ============================================================================
-# RustVec drop functions
-# ============================================================================
+drop_rust_arc(arc::RustArc) = drop!(arc)
 
 """
     drop_rust_vec(vec::RustVec{T}) -> Nothing
 
 Drop a RustVec by calling the Rust-side drop function.
-An atomic claim synchronizes with the GC finalizer; `drop_lock` serializes explicit drops.
 """
-function drop_rust_vec(vec::RustVec{T}) where {T}
-    lock(vec.drop_lock) do
-        if vec.free_ptr != C_NULL
-            return _finalize_ownership!(vec)
-        end
-        Threads.atomic_cas!(vec.drop_claimed, false, true) && return nothing
-        if vec.dropped
-            @debug "Attempted to drop an already-dropped RustVec{$T}"
-            return nothing
-        end
-        if vec.ptr == C_NULL
-            return nothing
-        end
+drop_rust_vec(vec::RustVec) = drop!(vec)
 
-        drop_sym = _rust_vec_drop_symbol(T)
-        if drop_sym === nothing
-            # Unsupported type — mark as dropped without calling Rust drop
-            @debug "No Rust drop function for RustVec{$T}, marking as dropped"
-            vec.dropped = true
-            vec.ptr = C_NULL
-            return nothing
-        end
-
-        lib = get_rust_helpers_lib()
-        if lib === nothing
-            _defer_vec_drop(vec.ptr, UInt(vec.len), UInt(vec.cap), "RustVec{$T}", drop_sym)
-            vec.dropped = true
-            return nothing
-        end
-
-        cvec = CRustVec(vec.ptr, vec.len, vec.cap)
-        fn_ptr = safe_dlsym(lib, drop_sym)
-        ccall(fn_ptr, Cvoid, (CRustVec,), cvec)
-
-        vec.dropped = true
-        vec.ptr = C_NULL
-        return nothing
-    end
-end
-
-# Override drop! for RustVec
-function drop!(vec::RustVec{T}) where {T}
-    drop_rust_vec(vec)
-end
+# Convenience constructors
+RustBox(value::_RustBoxHelperType) = create_rust_box(value)
+RustRc(value::_RustNumericHelperType) = create_rust_rc(value)
+RustArc(value::_RustNumericHelperType) = create_rust_arc(value)
 
 # ============================================================================
 # RustVec creation from Julia arrays
@@ -921,7 +700,7 @@ See also: [`to_julia_vector`](@ref), [`drop!`](@ref)
 """
 function create_rust_vec(v::Vector{T}) where T
     lib = require_rust_helpers("Create RustVec")
-    target = _ownership_drop_target(T, :vec, lib)
+    target = _ownership_drop_target(RustVec{T}, lib)
     data_ptr = pointer(v)
     len = length(v)
 
