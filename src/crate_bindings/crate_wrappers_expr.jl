@@ -21,6 +21,54 @@ function _crate_call_borrows(func; receiver = nothing)
     return _uses_optional_owner_ffi(func) ? @_emitted(:(RustCall._present_call_borrows($tuple))) : tuple
 end
 
+function _emit_function_wrapper(::CrateEmitTarget, ::_ResultReturnSpec,
+                                func::RustFunctionSignature, ::Symbol, ::String,
+                                arg_syms::Vector{Symbol}, bindings, preserved, converted_args, frame)
+    return _generate_result_function_wrapper(func, arg_syms, bindings, preserved, converted_args, frame)
+end
+
+function _emit_function_wrapper(::CrateEmitTarget, ::_PyResultReturnSpec,
+                                func::RustFunctionSignature, ::Symbol, ::String,
+                                arg_syms::Vector{Symbol}, bindings, preserved, converted_args, frame)
+    return _generate_py_result_function_wrapper(func, arg_syms, bindings, preserved, converted_args, frame)
+end
+
+function _emit_function_wrapper(::CrateEmitTarget, ::_OptionReturnSpec,
+                                func::RustFunctionSignature, ::Symbol, ::String,
+                                arg_syms::Vector{Symbol}, bindings, preserved, converted_args, frame)
+    return _generate_option_function_wrapper(func, arg_syms, bindings, preserved, converted_args, frame)
+end
+
+function _emit_function_wrapper(::CrateEmitTarget, ::_PreservingReturnSpec,
+                                func::RustFunctionSignature, ::Symbol, ::String,
+                                arg_syms::Vector{Symbol}, bindings, preserved, converted_args, frame)
+    return _generate_string_function_wrapper(func, arg_syms)
+end
+
+function _emit_function_wrapper(::CrateEmitTarget, ::AbstractReturnSpec,
+                                func::RustFunctionSignature, func_name::Symbol, symbol_str::String,
+                                arg_syms::Vector{Symbol}, bindings, preserved, converted_args, frame)
+    func_name_str = String(func_name)
+    # Standard function wrapper. The one return decision (#276).
+    julia_ret_type = _emitted_type(ffi_return_symbol_or_throw(func.return_type, func.return_abi,
+                                                _ffi_context(func)))
+
+    ptr_sym = _generated_local("func_ptr", func.arg_names)
+    channel_sym = _generated_local("panic_channel", func.arg_names)
+    cache_sym = _target_cache_name(:fn, symbol_str)
+    borrows = _crate_call_borrows(func)
+    return @_emitted quote
+        $(_target_cache_const(:fn, symbol_str))
+        function $func_name($(arg_syms...))
+            $ptr_sym, $channel_sym = _call_target($cache_sym, $symbol_str; borrows = $borrows)
+            _guard_panic(
+                call_rust_function($ptr_sym, $julia_ret_type, $(converted_args...)),
+                $channel_sym, $func_name_str)
+        end
+        export $func_name
+    end
+end
+
 function _generate_crate_function_wrapper(func::RustFunctionSignature)
     # The item every position below is filed under (#454), named before the
     # argument plan, which records first.
@@ -29,7 +77,6 @@ function _generate_crate_function_wrapper(func::RustFunctionSignature)
     _rust_refused_item!(func.skip_reason, func.name; crate_item = :function) && return Expr(:block)
     func.return_handle === nothing || return _owned_return_wrapper(func; inline = false)
     func_name = Symbol(julia_function_name(func))
-    func_name_str = String(func_name)
     # The Julia wrapper keeps the Rust name; the exported symbol it calls is
     # `rustcall_<name>` since #279 (the helper types stay name-derived).
     symbol_str = func.symbol
@@ -42,36 +89,40 @@ function _generate_crate_function_wrapper(func::RustFunctionSignature)
     bindings, preserved, converted_args, frame =
         _string_arg_plan(func, identity; handle_scope = func.module_path)
 
-    # Result<T, E> / Option<T> returns are reported by the manifest
-    if func.return_kind == :result
-        return _generate_result_function_wrapper(func, arg_syms, bindings, preserved, converted_args, frame)
-    elseif func.return_kind == :py_result
-        return _generate_py_result_function_wrapper(func, arg_syms, bindings, preserved,
-                                                    converted_args, frame)
-    elseif func.return_kind == :option
-        return _generate_option_function_wrapper(func, arg_syms, bindings, preserved, converted_args, frame)
-    elseif _uses_string_ffi(func)
-        return _generate_string_function_wrapper(func, arg_syms)
-    else
-        # Standard function wrapper. The one return decision (#276).
-        julia_ret_type = _emitted_type(ffi_return_symbol_or_throw(func.return_type, func.return_abi,
-                                                    _ffi_context(func)))
+    return _emit_function_wrapper(CrateEmitTarget(), _classify_function_return(func),
+                                  func, func_name, symbol_str, arg_syms,
+                                  bindings, preserved, converted_args, frame)
+end
 
-        ptr_sym = _generated_local("func_ptr", func.arg_names)
-        channel_sym = _generated_local("panic_channel", func.arg_names)
-        cache_sym = _target_cache_name(:fn, symbol_str)
-        borrows = _crate_call_borrows(func)
-        @_emitted quote
-            $(_target_cache_const(:fn, symbol_str))
-            function $func_name($(arg_syms...))
-                $ptr_sym, $channel_sym = _call_target($cache_sym, $symbol_str; borrows = $borrows)
-                _guard_panic(
-                    call_rust_function($ptr_sym, $julia_ret_type, $(converted_args...)),
-                    $channel_sym, $func_name_str)
-            end
-            export $func_name
-        end
-    end
+function _emit_preserving_call(::CrateEmitTarget, spec::_OwnedStringReturnSpec,
+                               ::RustFunctionSignature, symbol_str::String,
+                               cache_sym::Symbol, ptr_sym::Symbol, channel_sym::Symbol,
+                               free_sym::Symbol, borrows, call_args)
+    # The owned-string branch snapshots the release function with the call; see
+    # `_call_target`'s three-argument arm.
+    target = @_emitted(:(($ptr_sym, $channel_sym, $free_sym) = _call_target($cache_sym, $symbol_str, $(spec.free_symbol); borrows = $borrows)))
+    call = @_emitted(:(_call_rust_owned_string_ptr($ptr_sym, $free_sym, $(call_args...))))
+    return target, call
+end
+
+function _emit_preserving_call(::CrateEmitTarget, ::_BorrowedStringReturnSpec,
+                               ::RustFunctionSignature, symbol_str::String,
+                               cache_sym::Symbol, ptr_sym::Symbol, channel_sym::Symbol,
+                               ::Symbol, borrows, call_args)
+    target = @_emitted(:(($ptr_sym, $channel_sym) = _call_target($cache_sym, $symbol_str; borrows = $borrows)))
+    call = @_emitted(:(_call_rust_borrowed_string_ptr($ptr_sym, $(call_args...))))
+    return target, call
+end
+
+function _emit_preserving_call(::CrateEmitTarget, ::AbstractReturnSpec,
+                               func::RustFunctionSignature, symbol_str::String,
+                               cache_sym::Symbol, ptr_sym::Symbol, channel_sym::Symbol,
+                               ::Symbol, borrows, call_args)
+    target = @_emitted(:(($ptr_sym, $channel_sym) = _call_target($cache_sym, $symbol_str; borrows = $borrows)))
+    ret = _emitted_type(ffi_return_symbol_or_throw(func.return_type, func.return_abi,
+                                                   _ffi_context(func)))
+    call = @_emitted(:(call_rust_function($ptr_sym, $ret, $(call_args...))))
+    return target, call
 end
 
 """
@@ -92,26 +143,15 @@ function _generate_string_function_wrapper(func::RustFunctionSignature, arg_syms
         _string_arg_plan(func, identity; handle_scope = func.module_path)
     # The helper types are named after the Rust item's FFI name, so that is the
     # owner and the contract derives `free_symbol` from it (#276, #300).
-    c = _ffi_function_return(func)
+    ret_spec = _classify_contract_return(_ffi_function_return(func))
     # Declared before the call expression is built, since it names them.
     channel_sym = _generated_local("panic_channel", func.arg_names)
     ptr_sym = _generated_local("func_ptr", func.arg_names)
     free_sym = _generated_local("free_ptr", func.arg_names)
     cache_sym = _target_cache_name(:fn, symbol_str)
     borrows = _crate_call_borrows(func)
-    # The owned-string branch snapshots the release function with the call; see
-    # `_call_target`'s three-argument arm.
-    target = @_emitted(:(($ptr_sym, $channel_sym) = _call_target($cache_sym, $symbol_str; borrows = $borrows)))
-    call = if ffi_owned_string_return(c)
-        target = @_emitted(:(($ptr_sym, $channel_sym, $free_sym) = _call_target($cache_sym, $symbol_str, $(c.free_symbol); borrows = $borrows)))
-        @_emitted(:(_call_rust_owned_string_ptr($ptr_sym, $free_sym, $(call_args...))))
-    elseif ffi_borrowed_string_return(c)
-        @_emitted(:(_call_rust_borrowed_string_ptr($ptr_sym, $(call_args...))))
-    else
-        ret = _emitted_type(ffi_return_symbol_or_throw(func.return_type, func.return_abi,
-                                         _ffi_context(func)))
-        @_emitted(:(call_rust_function($ptr_sym, $ret, $(call_args...))))
-    end
+    target, call = _emit_preserving_call(CrateEmitTarget(), ret_spec, func, symbol_str,
+                                         cache_sym, ptr_sym, channel_sym, free_sym, borrows, call_args)
     # The string paths return a buffer the wrapper filled; on a panic it is the
     # empty sentinel, which would decode to `""`, so the channel is read before
     # the value is used — and resolved, with the pointer, before the call
@@ -492,6 +532,61 @@ end
 
 _python_owned_handle(info::RustStructInfo) = info.python_owned_handle
 
+struct _VecWriteFieldSpec <: AbstractReturnSpec
+    element_spelling::String
+end
+
+function _emit_crate_field_read(spec::_OwnedStringReturnSpec, ::RustStructInfo,
+                                ::AbstractString, ::AbstractString,
+                                name::String, self_ptr_expr, cache::Symbol)
+    # Getter and release function from one snapshot: separately resolved, a
+    # reload between them freed the buffer through the wrong image (#277).
+    return @_emitted quote
+        let (rustcall′fp, rustcall′channel, rustcall′freep) = _call_target($cache, $name, $(spec.free_symbol))
+            rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustString, $self_ptr_expr), rustcall′channel, $name, rustcall′freep)
+            RustCall._take_owned_string(rustcall′raw, rustcall′freep)
+        end
+    end
+end
+
+function _emit_crate_field_read(spec::_OwnedVecReturnSpec, ::RustStructInfo,
+                                ::AbstractString, ::AbstractString,
+                                name::String, self_ptr_expr, cache::Symbol)
+    # A `GlobalRef`, not the `DataType`: the source-text emitter prints this
+    # template, and a printed `Int32` is a name a crate item can take (#528, #647).
+    element_type = _emitted_type(ffi_type_expr(spec.element_type))
+    return @_emitted quote
+        let (rustcall′fp, rustcall′channel, rustcall′freep, rustcall′alive) = _vec_target($cache, $name, $(spec.free_symbol))
+            rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustVec, $self_ptr_expr), rustcall′channel, $name)
+            RustCall.RustVec{$element_type}(rustcall′raw.ptr, rustcall′raw.len, rustcall′raw.cap, (rustcall′freep, rustcall′alive))
+        end
+    end
+end
+
+function _emit_crate_field_read(::_BorrowedStringReturnSpec, ::RustStructInfo,
+                                ::AbstractString, ::AbstractString,
+                                name::String, self_ptr_expr, cache::Symbol)
+    return @_emitted quote
+        let (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
+            rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustStr, $self_ptr_expr), rustcall′channel, $name)
+            RustCall._crust_str_to_julia(rustcall′raw)
+        end
+    end
+end
+
+function _emit_crate_field_read(::AbstractReturnSpec, info::RustStructInfo,
+                                field_name::AbstractString, field_type::AbstractString,
+                                name::String, self_ptr_expr, cache::Symbol)
+    julia_type = _emitted_type(ffi_return_symbol_or_throw(field_type, get(info.field_abis, field_name, ""),
+                                            _ffi_field_context(info, field_name, field_type);
+                                            position = _ffi_field_position(info, field_name)))
+    return @_emitted quote
+        let (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
+            _guard_panic(call_rust_function(rustcall′fp, $julia_type, $self_ptr_expr), rustcall′channel, $name)
+        end
+    end
+end
+
 """
     _crate_field_read(info, field_name, field_type, ptr_expr, self_ptr_expr) -> Expr
 
@@ -503,42 +598,61 @@ an owned `<Struct>_RustCallOwnedString` buffer released through the contract's
 function _crate_field_read(info::RustStructInfo, field_name::AbstractString,
                            field_type::AbstractString, getter_symbol::AbstractString,
                            self_ptr_expr, cache::Symbol)
-    c = _ffi_field_return(info, field_name, field_type)
-    name = String(getter_symbol)
-    if ffi_owned_string_return(c)
-        # Getter and release function from one snapshot: separately resolved,
-        # a reload between them freed the buffer through the wrong image (#277).
-        return @_emitted quote
-            let (rustcall′fp, rustcall′channel, rustcall′freep) = _call_target($cache, $name, $(c.free_symbol))
-                rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustString, $self_ptr_expr), rustcall′channel, $name, rustcall′freep)
-                RustCall._take_owned_string(rustcall′raw, rustcall′freep)
-            end
-        end
-    elseif ffi_owned_vec_return(c)
-        # A `GlobalRef`, not the `DataType`: the source-text emitter prints
-        # this template, and a printed `Int32` is a name a crate item can take
-        # (#528, #647).
-        element_type = _emitted_type(ffi_type_expr(c.surface_type.parameters[1]))
-        return @_emitted quote
-            let (rustcall′fp, rustcall′channel, rustcall′freep, rustcall′alive) = _vec_target($cache, $name, $(c.free_symbol))
-                rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustVec, $self_ptr_expr), rustcall′channel, $name)
-                RustCall.RustVec{$element_type}(rustcall′raw.ptr, rustcall′raw.len, rustcall′raw.cap, (rustcall′freep, rustcall′alive))
-            end
-        end
-    elseif ffi_borrowed_string_return(c)
-        return @_emitted quote
-            let (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
-                rustcall′raw = _guard_panic(call_rust_function(rustcall′fp, RustCall.CRustStr, $self_ptr_expr), rustcall′channel, $name)
-                RustCall._crust_str_to_julia(rustcall′raw)
+    spec = _classify_contract_return(_ffi_field_return(info, field_name, field_type))
+    return _emit_crate_field_read(spec, info, field_name, field_type,
+                                  String(getter_symbol), self_ptr_expr, cache)
+end
+
+function _emit_crate_field_write(spec::_VecWriteFieldSpec, ::RustStructInfo,
+                                 ::AbstractString, ::AbstractString,
+                                 name::String, self_ptr_expr, value_expr, cache::Symbol)
+    element_type = _emitted_type(ffi_type_expr(ffi_vec_element_type(spec.element_spelling)))
+    return @_emitted quote
+        let rustcall′values = collect($element_type, $value_expr),
+            (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
+            GC.@preserve rustcall′values begin
+                _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr,
+                                                pointer(rustcall′values), Csize_t(length(rustcall′values))),
+                             rustcall′channel, $name)
             end
         end
     end
+end
+
+function _emit_crate_field_write(::_OwnedStringReturnSpec, ::RustStructInfo,
+                                 ::AbstractString, ::AbstractString,
+                                 name::String, self_ptr_expr, value_expr, cache::Symbol)
+    # Match the wrapper's byte pointer/length input; never pass Rust String
+    # by value or truncate an embedded NUL through a C string.
+    return @_emitted quote
+        let rustcall′text = RustCall.ffi_string_argument($value_expr, "value", $name),
+            (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
+            GC.@preserve rustcall′text begin
+                _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, pointer(rustcall′text), Csize_t(ncodeunits(rustcall′text))), rustcall′channel, $name)
+            end
+        end
+    end
+end
+
+function _emit_crate_field_write(::_BorrowedStringReturnSpec, ::RustStructInfo,
+                                 ::AbstractString, ::AbstractString,
+                                 name::String, self_ptr_expr, value_expr, cache::Symbol)
+    return @_emitted quote
+        let (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
+            _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, $value_expr), rustcall′channel, $name)
+        end
+    end
+end
+
+function _emit_crate_field_write(::AbstractReturnSpec, info::RustStructInfo,
+                                 field_name::AbstractString, field_type::AbstractString,
+                                 name::String, self_ptr_expr, value_expr, cache::Symbol)
     julia_type = _emitted_type(ffi_return_symbol_or_throw(field_type, get(info.field_abis, field_name, ""),
                                             _ffi_field_context(info, field_name, field_type);
                                             position = _ffi_field_position(info, field_name)))
     return @_emitted quote
-        let (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
-            _guard_panic(call_rust_function(rustcall′fp, $julia_type, $self_ptr_expr), rustcall′channel, $name)
+        let rustcall′value = convert($julia_type, $value_expr), (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
+            _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, rustcall′value), rustcall′channel, $name)
         end
     end
 end
@@ -558,47 +672,11 @@ conversion raises on a value that does not fit rather than reinterpreting it.
 function _crate_field_write(info::RustStructInfo, field_name::AbstractString,
                             field_type::AbstractString, setter_symbol::AbstractString,
                             self_ptr_expr, value_expr, cache::Symbol)
-    name = String(setter_symbol)
-    if get(info.field_abis, field_name, "") == "vec"
-        element_type = _emitted_type(ffi_type_expr(ffi_vec_element_type(get(info.field_vec_elements, field_name, ""))))
-        return @_emitted quote
-            let rustcall′values = collect($element_type, $value_expr),
-                (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
-                GC.@preserve rustcall′values begin
-                    _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr,
-                                                    pointer(rustcall′values), Csize_t(length(rustcall′values))),
-                                 rustcall′channel, $name)
-                end
-            end
-        end
-    end
-    c = _ffi_field_return(info, field_name, field_type)
-    if ffi_owned_string_return(c)
-        # Match the wrapper's byte pointer/length input; never pass Rust String
-        # by value or truncate an embedded NUL through a C string.
-        return @_emitted quote
-            let rustcall′text = RustCall.ffi_string_argument($value_expr, "value", $name),
-                (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
-                GC.@preserve rustcall′text begin
-                    _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, pointer(rustcall′text), Csize_t(ncodeunits(rustcall′text))), rustcall′channel, $name)
-                end
-            end
-        end
-    elseif ffi_borrowed_string_return(c)
-        return @_emitted quote
-            let (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
-                _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, $value_expr), rustcall′channel, $name)
-            end
-        end
-    end
-    julia_type = _emitted_type(ffi_return_symbol_or_throw(field_type, get(info.field_abis, field_name, ""),
-                                            _ffi_field_context(info, field_name, field_type);
-                                            position = _ffi_field_position(info, field_name)))
-    return @_emitted quote
-        let rustcall′value = convert($julia_type, $value_expr), (rustcall′fp, rustcall′channel) = _call_target($cache, $name)
-            _guard_panic(call_rust_function(rustcall′fp, Cvoid, $self_ptr_expr, rustcall′value), rustcall′channel, $name)
-        end
-    end
+    spec = get(info.field_abis, field_name, "") == "vec" ?
+        _VecWriteFieldSpec(get(info.field_vec_elements, field_name, "")) :
+        _classify_contract_return(_ffi_field_return(info, field_name, field_type))
+    return _emit_crate_field_write(spec, info, field_name, field_type,
+                                   String(setter_symbol), self_ptr_expr, value_expr, cache)
 end
 
 """

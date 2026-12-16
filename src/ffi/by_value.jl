@@ -617,6 +617,91 @@ function _dispose_unadopted_owner(
     return nothing
 end
 
+"""
+    AbstractEmitTarget
+
+Abstract supertype for Julia wrapper emission targets (`InlineEmitTarget` for
+`rust\"\"\"` inline blocks and `CrateEmitTarget` for `@rust_crate` / written
+bindings modules).
+"""
+abstract type AbstractEmitTarget end
+
+struct InlineEmitTarget <: AbstractEmitTarget end
+struct CrateEmitTarget <: AbstractEmitTarget end
+
+_emit_target(inline::Bool) = inline ? InlineEmitTarget() : CrateEmitTarget()
+_emit_target_is_inline(::InlineEmitTarget) = true
+_emit_target_is_inline(::CrateEmitTarget) = false
+
+"""
+    AbstractReturnSpec
+
+Abstract supertype for classified Rust return lowering forms used to dispatch
+wrapper and field-accessor code generation.
+"""
+abstract type AbstractReturnSpec end
+
+struct _PlainReturnSpec <: AbstractReturnSpec end
+struct _PreservingReturnSpec <: AbstractReturnSpec end
+
+struct _OwnedStringReturnSpec <: AbstractReturnSpec
+    free_symbol::String
+end
+
+struct _BorrowedStringReturnSpec <: AbstractReturnSpec end
+
+struct _OwnedVecReturnSpec <: AbstractReturnSpec
+    element_type::Type
+    free_symbol::String
+end
+
+struct _ResultReturnSpec <: AbstractReturnSpec end
+struct _PyResultReturnSpec <: AbstractReturnSpec end
+struct _OptionReturnSpec <: AbstractReturnSpec end
+
+function _classify_contract_return(c::FFIContract)::AbstractReturnSpec
+    if ffi_owned_string_return(c)
+        return _OwnedStringReturnSpec(something(c.free_symbol, ""))
+    elseif ffi_owned_vec_return(c)
+        return _OwnedVecReturnSpec(c.surface_type.parameters[1], something(c.free_symbol, ""))
+    elseif ffi_borrowed_string_return(c)
+        return _BorrowedStringReturnSpec()
+    end
+    return _PlainReturnSpec()
+end
+
+_construct_adopted_owner(::InlineEmitTarget, T, ptr::Ptr{Cvoid}, lib::String,
+                         free::Ptr{Cvoid}, alive::Base.RefValue{Bool}, channel::Ptr{Cvoid}) =
+    T(ptr, lib, free, alive, channel)
+
+_construct_adopted_owner(::CrateEmitTarget, T, ptr::Ptr{Cvoid}, ::String,
+                         free::Ptr{Cvoid}, alive::Base.RefValue{Bool}, channel::Ptr{Cvoid}) =
+    T(ptr, free, alive, channel)
+
+function _adopt_owned_return(
+    target::AbstractEmitTarget,
+    T,
+    ptr::Ptr{Cvoid},
+    lib::String,
+    free::Ptr{Cvoid},
+    alive::Base.RefValue{Bool},
+    channel::Ptr{Cvoid},
+)
+    ptr != C_NULL || throw(RustError("owned-return producer returned a null owner pointer"))
+    try
+        hook = get(task_local_storage(), :RustCall_before_owned_adoption, nothing)
+        hook === nothing || hook(T, ptr)
+        value = _construct_adopted_owner(target, T, ptr, lib, free, alive, channel)
+        value isa T || throw(
+            RustError("owned-return constructor did not produce its declared owner type"),
+        )
+        return value
+    catch
+        _dispose_unadopted_owner(ptr, free, alive, channel)
+        rethrow()
+    end
+end
+
 function _adopt_owned_return(
     T,
     ptr::Ptr{Cvoid},
@@ -626,19 +711,7 @@ function _adopt_owned_return(
     channel::Ptr{Cvoid},
     inline::Bool,
 )
-    ptr != C_NULL || throw(RustError("owned-return producer returned a null owner pointer"))
-    try
-        hook = get(task_local_storage(), :RustCall_before_owned_adoption, nothing)
-        hook === nothing || hook(T, ptr)
-        value = inline ? T(ptr, lib, free, alive, channel) : T(ptr, free, alive, channel)
-        value isa T || throw(
-            RustError("owned-return constructor did not produce its declared owner type"),
-        )
-        return value
-    catch
-        _dispose_unadopted_owner(ptr, free, alive, channel)
-        rethrow()
-    end
+    return _adopt_owned_return(_emit_target(inline), T, ptr, lib, free, alive, channel)
 end
 
 function _guard_owned_return_ptr(
