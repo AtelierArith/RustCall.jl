@@ -533,4 +533,70 @@ using Test
             filter!(dd -> dd.type_name != "TestType" && dd.type_name != "TestVecType", RustCall.DEFERRED_DROPS)
         end
     end
+
+    @testset "Abstract ownership hierarchy and multiple dispatch (#682)" begin
+        @test RustCall.RustBox{Int32} <: RustCall.AbstractRustSmartPtr{Int32}
+        @test RustCall.RustBox{Int32} <: RustCall.AbstractRustOwned{Int32}
+        @test !(RustCall.RustBox{Int32} <: RustCall.AbstractRustRefCounted)
+
+        @test RustCall.RustRc{Int64} <: RustCall.AbstractRustRefCounted{Int64}
+        @test RustCall.RustRc{Int64} <: RustCall.AbstractRustSmartPtr{Int64}
+        @test RustCall.RustRc{Int64} <: RustCall.AbstractRustOwned{Int64}
+
+        @test RustCall.RustArc{Float64} <: RustCall.AbstractRustRefCounted{Float64}
+        @test RustCall.RustArc{Float64} <: RustCall.AbstractRustSmartPtr{Float64}
+        @test RustCall.RustArc{Float64} <: RustCall.AbstractRustOwned{Float64}
+
+        @test RustCall.RustVec{Float32} <: RustCall.AbstractRustOwned{Float32}
+        @test !(RustCall.RustVec{Float32} <: RustCall.AbstractRustSmartPtr)
+
+        # Shared operations dispatch on the abstract hierarchy rather than duplicating per type.
+        @test which(RustCall.is_valid, (RustCall.RustBox{Int32},)) ===
+              which(RustCall.is_valid, (RustCall.RustVec{Int32},))
+        @test which(RustCall.is_dropped, (RustCall.RustBox{Int32},)) ===
+              which(RustCall.is_dropped, (RustCall.RustVec{Int32},))
+        @test which(RustCall.drop!, (RustCall.RustBox{Int32},)) ===
+              which(RustCall.drop!, (RustCall.RustVec{Int32},))
+        @test which(Base.unsafe_convert, (Type{Ptr{Cvoid}}, RustCall.RustBox{Int32})) ===
+              which(Base.unsafe_convert, (Type{Ptr{Cvoid}}, RustCall.RustVec{Int32}))
+        @test which(Base.cconvert, (Type{Ptr{Cvoid}}, RustCall.RustBox{Int32})) ===
+              which(Base.cconvert, (Type{Ptr{Cvoid}}, RustCall.RustVec{Int32}))
+        @test which(RustCall.clone, (RustCall.RustRc{Int32},)) ===
+              which(RustCall.clone, (RustCall.RustArc{Int32},))
+
+        # Orthogonal symbol resolution across container x element types.
+        @test RustCall._ownership_drop_symbol(RustCall.RustBox{Bool}) === :rust_box_drop_bool
+        @test RustCall._ownership_drop_symbol(RustCall.RustRc{Bool}) === nothing
+        @test RustCall._ownership_drop_symbol(RustCall.RustArc{Int64}) === :rust_arc_drop_i64
+        @test RustCall._ownership_drop_symbol(RustCall.RustVec{Float32}) === :rust_vec_drop_f32
+        @test RustCall._ownership_drop_symbol(RustCall.RustBox{Union{Int32, Int64}}) === nothing
+        @test RustCall._ownership_drop_symbol(RustCall.RustBox) === nothing
+
+        @test RustCall._ownership_new_symbol(RustCall.RustBox{Bool}) === :rust_box_new_bool
+        @test RustCall._ownership_new_symbol(RustCall.RustRc{Int32}) === :rust_rc_new_i32
+        @test RustCall._ownership_new_symbol(RustCall.RustArc{Float64}) === :rust_arc_new_f64
+        @test_throws ErrorException RustCall._ownership_new_symbol(RustCall.RustRc{Bool})
+        @test_throws ErrorException RustCall._ownership_new_symbol(RustCall.RustBox{Union{Int32, Int64}})
+
+        @test RustCall._ownership_clone_symbol(RustCall.RustRc{Int64}) === :rust_rc_clone_i64
+        @test RustCall._ownership_clone_symbol(RustCall.RustArc{Float32}) === :rust_arc_clone_f32
+        @test_throws ErrorException RustCall._ownership_clone_symbol(RustCall.RustRc{UInt8})
+        @test_throws ErrorException RustCall._ownership_clone_symbol(RustCall.RustArc{Union{}})
+
+        # Compatibility symbol helpers stay aligned with orthogonal dispatch.
+        @test RustCall._rust_box_new_symbol(Bool) === :rust_box_new_bool
+        @test RustCall._rust_rc_drop_symbol(Int32) === :rust_rc_drop_i32
+        @test RustCall._rust_arc_clone_symbol(Float64) === :rust_arc_clone_f64
+        @test RustCall._rust_vec_new_symbol(Int64) === :rust_vec_new_from_array_i64
+        @test RustCall._rust_vec_copy_symbol(Float32) === :rust_vec_copy_to_array_f32
+        @test_throws ErrorException RustCall._rust_vec_new_symbol(Union{Int32, Int64})
+        @test_throws ErrorException RustCall._rust_vec_get_symbol(Bool)
+
+        # Type-based drop target lookup agrees with legacy Symbol-based shim.
+        t1 = RustCall._ownership_drop_target(RustCall.RustBox{UInt8}, nothing)
+        t2 = RustCall._ownership_drop_target(UInt8, :box, nothing)
+        @test t1[1] == C_NULL && !t1[2][]
+        @test t2[1] == C_NULL && !t2[2][]
+        @test_throws ArgumentError RustCall._ownership_drop_target(Int32, :unknown_kind, nothing)
+    end
 end
