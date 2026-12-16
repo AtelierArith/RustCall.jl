@@ -36,6 +36,22 @@ Modules = [RustCall]
 Pages = [joinpath("src", "ffi", "ffi_contract.jl")]
 ```
 
+## [境界の収集とレポート（`src/ffi/boundary_collector.jl`、`src/ffi/boundary_report.jl`）](@id Boundary-collection-and-reports-(src/ffi/boundary_collector.jl,-src/ffi/boundary_report.jl))
+
+```@autodocs
+Modules = [RustCall]
+Pages = [joinpath("src", "ffi", file) for file in (
+    "boundary_collector.jl", "boundary_report.jl",
+)]
+```
+
+## [値渡し構造体（`src/ffi/by_value.jl`）](@id By-value-aggregates-(src/ffi/by_value.jl))
+
+```@autodocs
+Modules = [RustCall]
+Pages = [joinpath("src", "ffi", "by_value.jl")]
+```
+
 ## [型変換（`src/ffi/typetranslation.jl`）](@id Type-translation-(src/ffi/typetranslation.jl))
 
 ```@autodocs

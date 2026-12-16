@@ -45,6 +45,22 @@ Modules = [RustCall]
 Pages = [joinpath("src", "ffi", "ffi_contract.jl")]
 ```
 
+## Boundary collection and reports (`src/ffi/boundary_collector.jl`, `src/ffi/boundary_report.jl`)
+
+```@autodocs
+Modules = [RustCall]
+Pages = [joinpath("src", "ffi", file) for file in (
+    "boundary_collector.jl", "boundary_report.jl",
+)]
+```
+
+## By-value aggregates (`src/ffi/by_value.jl`)
+
+```@autodocs
+Modules = [RustCall]
+Pages = [joinpath("src", "ffi", "by_value.jl")]
+```
+
 ## Type translation (`src/ffi/typetranslation.jl`)
 
 ```@autodocs

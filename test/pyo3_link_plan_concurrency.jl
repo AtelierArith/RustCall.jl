@@ -1,5 +1,9 @@
 # Component tests loaded by test_pyo3_link_plan.jl.
 
+if !isdefined(@__MODULE__, :read_source_tree)
+    include("source_helpers.jl")
+end
+
 # Two PyO3 wrapper builds whose full keys share the short id name one Cargo
 # package and write one `<profile>/librustcall_wrapper_<short>.*`. Cargo's lock
 # ends when Cargo exits, before RustCall copies the file out, so without a lock
@@ -14,7 +18,7 @@
     @test RustCall.artifact_short_id(k1) == RustCall.artifact_short_id(k2)
     # The real build takes its package name, and the lock of that name, from
     # `with_short_name`, and builds and copies out inside it.
-    src = read(joinpath(pkgdir(RustCall), "src", "pyo3", "pyo3.jl"), String)
+    src = read_source_tree(_test_source_path("pyo3.jl"))
     held = findfirst("with_short_name(target, key; prefix = \"rustcall_wrapper_\") do wrapper_name", src)
     @test held !== nothing
     build = findnext("built = build_cargo_project(project;", src, last(held))

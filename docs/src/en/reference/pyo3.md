@@ -8,9 +8,13 @@ host that binds a crate as the extension it already is. See
 
 ## PyO3 wrapper crates (`src/pyo3/pyo3.jl`)
 
+`src/pyo3/pyo3.jl` includes the components below into the `RustCall` module.
+
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "pyo3", "pyo3.jl")]
+Pages = [joinpath("src", "pyo3", file) for file in (
+    "pyo3_report.jl", "pyo3_link_plan.jl", "pyo3_wrapper.jl",
+)]
 ```
 
 ## The Python host path (`src/pyo3/pyo3_host.jl`)

@@ -17,12 +17,14 @@ using Test
 using Libdl
 using RustCall
 
-const _HRT_SRC = read(joinpath(dirname(dirname(pathof(RustCall))), "src",
-                               "loading", "hot_reload.jl"), String)
-_src_loadpolicy() = read(joinpath(dirname(dirname(pathof(RustCall))), "src",
-                                  "loading", "loadpolicy.jl"), String)
-_src_structs() = read(joinpath(dirname(dirname(pathof(RustCall))), "src",
-                               "ffi", "structs.jl"), String)
+include("source_helpers.jl")
+
+const _HRT_SRC = read_source_tree(joinpath(dirname(dirname(pathof(RustCall))), "src",
+                                           "loading", "hot_reload.jl"))
+_src_loadpolicy() = read_source_tree(joinpath(dirname(dirname(pathof(RustCall))), "src",
+                                              "loading", "loadpolicy.jl"))
+_src_structs() = read_source_tree(joinpath(dirname(dirname(pathof(RustCall))), "src",
+                                           "ffi", "structs.jl"))
 
 const _HRT_CARGO = try
     success(run(pipeline(`cargo --version`, devnull, devnull); wait = true))

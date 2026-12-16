@@ -5,6 +5,8 @@
 using RustCall
 using Test
 
+include("source_helpers.jl")
+
 const _GL_PROJECT = dirname(@__DIR__)
 
 @testset "generation copy leases (#321)" begin
@@ -144,7 +146,7 @@ const _GL_PROJECT = dirname(@__DIR__)
     end
 
     @testset "the source keeps the order: lease before copy, sweep before both" begin
-        src = read(joinpath(_GL_PROJECT, "src", "loading", "loadpolicy.jl"), String)
+        src = read_source_tree(joinpath(_GL_PROJECT, "src", "loading", "loadpolicy.jl"))
         body = src[findfirst("function loadable_library_copy", src)[1]:end]
         @test findfirst("_sweep_stale_generation_copies(built)", body)[1] <
               findfirst("_acquire_generation_lease(copy_path)", body)[1] <

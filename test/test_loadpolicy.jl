@@ -303,7 +303,7 @@ end
         end
         @test !isdefined(RustCall, :DLOPEN_GLOBAL_OVERRIDE)
         @test !isdefined(RustCall, :_init_dlopen_global_override!)
-        src = read(joinpath(dirname(pathof(RustCall)), "loading", "loadpolicy.jl"), String)
+        src = _src("loadpolicy.jl")
         @test !occursin("RUSTCALL_DLOPEN_GLOBAL\"", src)
     end
 

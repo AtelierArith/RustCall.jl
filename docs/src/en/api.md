@@ -7,7 +7,7 @@ index. Only the macros are exported; everything else is reached as
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "RustCall.jl")]
+Pages = [joinpath("src", "RustCall.jl"), joinpath("src", "loading", "state.jl")]
 ```
 
 ## Macros
@@ -15,6 +15,7 @@ Pages = [joinpath("src", "RustCall.jl")]
 - [`@rust_str`](@ref) — `rust"""..."""`: compile a Rust snippet and register its functions.
 - [`@rust`](@ref) — call a registered Rust function.
 - [`@rust_crate`](@ref) — bind an external crate.
+- [`@register_ffi_struct`](@ref) — register a Julia `isbitstype` struct for by-value FFI passing.
 
 `@rust_llvm` and the LLVM IR integration path were removed in 0.3.0
 ([#265](https://github.com/AtelierArith/RustCall.jl/issues/265)); use `@rust`.
@@ -50,8 +51,9 @@ snippet as a `#[julia]` function in `rust"""..."""` (see [Migrating from `@irust
 - [PyO3 crates](reference/pyo3.md) — the wrapper crate built around a PyO3
   extension module, its link plan and skip reasons (`pyo3.jl`).
 - [Types, memory and ownership](reference/ownership.md) — `RustResult`,
-  `RustOption`, the ownership wrappers, the Rust helpers library and the Julia
-  types generated for `#[julia]` structs (`types.jl`, `memory.jl`, `structs.jl`).
+  `RustOption`, the ownership wrappers, numeric buffer helpers, the Rust helpers
+  library and the Julia types generated for `#[julia]` structs (`types.jl`,
+  `memory.jl`, `numeric_buffer.jl`, `structs.jl`).
 - [Generics and `#[julia]` functions](reference/generics.md) — the generic
   function registry, monomorphization, and the wrappers for `#[julia]` free
   functions (`generics.jl`, `julia_functions.jl`). Generics by hand:

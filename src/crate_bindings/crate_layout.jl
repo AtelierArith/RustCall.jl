@@ -263,28 +263,10 @@ Julia is happy to bind it — `var"#TC#fn#rustcall_foo"` — which is also how
 """
 _target_cache_name(kind::Symbol, symbol::AbstractString) = Symbol("#TC#", kind, "#", symbol)
 
-"""
-    _target_cache_ref(kind, symbol) -> String
-
-How `_target_cache_name(kind, symbol)` is *spelled* in Julia source:
-`var"#TC#fn#rustcall_add"`. The AST emitter splices the `Symbol` and never needs
-this; the file emitter writes text and does.
-
-It is the same spelling `Base.show` gives that symbol, so the two emitters'
-output stays comparable character for character — which is what
-`test/test_crate_bindings.jl` checks them with.
-"""
-_target_cache_ref(kind::Symbol, symbol::AbstractString) =
-    "var\"$(_target_cache_name(kind, symbol))\""
-
-# `const <name> = RustCall.CrateTargetCache()`, for the expression emitter and
-# for the source-text one. Two spellings of one declaration, next to each other
-# so they cannot drift.
+# `const <name> = RustCall.CrateTargetCache()`, shared by the expression emitter
+# and (through `_emitted_source`) the source-text emitter.
 _target_cache_const(kind::Symbol, symbol::AbstractString) =
     Expr(:const, Expr(:(=), _target_cache_name(kind, symbol), @_emitted(:(RustCall.CrateTargetCache()))))
-
-_target_cache_source(kind::Symbol, symbol::AbstractString) =
-    "const $(_target_cache_ref(kind, symbol)) = rustcall′RustCall.CrateTargetCache()"
 
 # `import ..name, ..name2, ...` — every helper from the enclosing module. A
 # submodule two levels down imports from *its* parent, which imported them

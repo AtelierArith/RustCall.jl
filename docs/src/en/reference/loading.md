@@ -28,5 +28,7 @@ See [Panics, Visibility and Lifetime](../panics.md) for the semantics these guar
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "loading", "loadpolicy.jl")]
+Pages = [joinpath("src", "loading", file) for file in (
+    "loadpolicy.jl", "policy_types.jl", "crate_generation.jl", "generation_leases.jl",
+)]
 ```

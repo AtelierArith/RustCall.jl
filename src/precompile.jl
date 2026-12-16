@@ -11,7 +11,7 @@
 #
 # `__init__` eagerly loads the ownership helper library, and that load path is
 # the only part of `__init__` that exercises a broad family of
-# `_state_read`/`_state_mutate` specializations: the do-block closures in `src/RustCall.jl` and
+# `_state_read`/`_state_mutate` specializations: the do-block closures in `src/loading/state.jl` and
 # `_state_mutate_storage!` (`src/loading/state_filter.jl`) are keyed by the concrete
 # state-container type, and `load_artifact!` touches `Dict{Ptr{Cvoid}, Int}`,
 # `Dict{Ptr{Cvoid}, RetiredImage}`, `Dict{String, Ref{Bool}}`, several `Ref`s and

@@ -41,7 +41,7 @@ Modules = [RustCall]
 Pages = [joinpath("src", "macros", "julia_functions.jl")]
 ```
 
-## Julia names of Rust items (`src/macros/julia_names.jl`)
+## Julia names of Rust items (`src/ffi/julia_names.jl`)
 
 The one decision of the name every Rust item — function, method, field,
 struct, module — is bound under in Julia (#514): a raw identifier loses its
@@ -49,5 +49,5 @@ struct, module — is bound under in Julia (#514): a raw identifier loses its
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "julia_names.jl")]
+Pages = [joinpath("src", "ffi", "julia_names.jl")]
 ```

@@ -30,11 +30,11 @@ Modules = [RustCall]
 Pages = [joinpath("src", "macros", "julia_functions.jl")]
 ```
 
-## [Rust 項目の Julia 名（`src/macros/julia_names.jl`）](@id Julia-names-of-Rust-items-(src/macros/julia_names.jl))
+## [Rust 項目の Julia 名（`src/ffi/julia_names.jl`）](@id Julia-names-of-Rust-items-(src/ffi/julia_names.jl))
 
 関数・メソッド・フィールド・構造体・モジュールの Julia 名を一元的に決めます（#514）。生識別子から `r#` を除き、Julia の予約語には末尾に `_` を付けます。
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "julia_names.jl")]
+Pages = [joinpath("src", "ffi", "julia_names.jl")]
 ```
