@@ -675,8 +675,7 @@ function _emit_inline_method_body(::_BoxedStructReturnSpec, receiver::AbstractMe
     return quote
         $(bindings...)
         lib = $lib_expr
-        ptr, tgt = $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_constructor(
-            lib, $wrapper_name, $struct_stem, $(leading_args...), $(call_args...);
+        ptr, tgt = $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_constructor(lib, $wrapper_name, $struct_stem, $(leading_args...), $(call_args...);
             borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
             optional_owner_args = $(_uses_optional_owner_ffi(m))))))
         return $esc_struct(ptr, tgt.lib_name, tgt.free_ptr, tgt.alive, tgt.free_channel)
@@ -694,8 +693,7 @@ function _emit_inline_method_body(spec::_OwnedStringReturnSpec, receiver::Abstra
     return quote
         $(bindings...)
         lib = $lib_expr
-        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_owned_string(
-            lib, $wrapper_name, $free_fn, $(leading_args...), $(call_args...);
+        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_owned_string(lib, $wrapper_name, $free_fn, $(leading_args...), $(call_args...);
             borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
             optional_owner_args = $(_uses_optional_owner_ffi(m))))))
     end
@@ -711,8 +709,7 @@ function _emit_inline_method_body(::_BorrowedStringReturnSpec, receiver::Abstrac
     return quote
         $(bindings...)
         lib = $lib_expr
-        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_borrowed_string(
-            lib, $wrapper_name, $(leading_args...), $(call_args...);
+        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_borrowed_string(lib, $wrapper_name, $(leading_args...), $(call_args...);
             borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
             optional_owner_args = $(_uses_optional_owner_ffi(m))))))
     end
@@ -732,8 +729,7 @@ function _emit_inline_method_body(::AbstractReturnSpec, receiver::AbstractMethod
     return quote
         $(bindings...)
         lib = $lib_expr
-        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_method(
-            lib, $wrapper_name, $self_ptr, $jl_ret_type, $(call_args...);
+        return $(_in_callback_frame(frame, :(GC.@preserve $(all_preserved...) _call_rust_method(lib, $wrapper_name, $self_ptr, $jl_ret_type, $(call_args...);
             is_static = $is_static, borrows = $borrows, slice_args = $(_uses_slice_ffi(m)),
             optional_owner_args = $(_uses_optional_owner_ffi(m))))))
     end
