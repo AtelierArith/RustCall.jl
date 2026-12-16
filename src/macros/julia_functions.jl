@@ -1065,37 +1065,35 @@ function _inline_wrapper_exprs_as_emitted(signatures::Vector{RustFunctionSignatu
     return struct_defs, emit_julia_function_wrappers(signatures)
 end
 
-"""
-    _generate_single_wrapper(sig::RustFunctionSignature) -> Union{Expr, Nothing}
+function _classify_function_return(sig::RustFunctionSignature)::AbstractReturnSpec
+    sig.return_kind === :result && return _ResultReturnSpec()
+    sig.return_kind === :py_result && return _PyResultReturnSpec()
+    sig.return_kind === :option && return _OptionReturnSpec()
+    _uses_string_ffi(sig) && return _PreservingReturnSpec()
+    return _PlainReturnSpec()
+end
 
-Generate a Julia wrapper function for a single Rust function signature.
-Uses direct function call instead of @rust macro for better scope handling.
-"""
-function _generate_single_wrapper(sig::RustFunctionSignature)
-    # The item every position below is filed under (#454), named before the
-    # argument plan, which records first.
-    _boundary_item!(_boundary_label(sig))
-    # An item the Rust codegen refuses gets no wrapper (#491).
-    _rust_refused_item!(sig.skip_reason, sig.name) && return nothing
-    sig.return_handle === nothing || return _owned_return_wrapper(sig; inline = true, escape = esc)
-    # The Julia wrapper keeps the Rust *name* (`add(1, 2)`); the call goes to
-    # the exported *symbol*, which since #279 is `rustcall_add`.
-    func_name = esc(Symbol(julia_function_name(sig)))
-    symbol_str = sig.symbol
+function _emit_function_wrapper(::InlineEmitTarget, ::_ResultReturnSpec,
+                                sig::RustFunctionSignature, func_name, symbol_str::String,
+                                arg_syms, bindings, preserved, converted_args, frame)
+    return _generate_inline_result_wrapper(sig, func_name, symbol_str, arg_syms, bindings, preserved, converted_args, frame)
+end
 
-    # Build argument list with conversion (string arguments become (ptr, len)
-    # pairs kept alive with GC.@preserve, see `_string_arg_plan`)
-    arg_syms = [esc(Symbol(name)) for name in sig.arg_names]
-    bindings, preserved, converted_args, frame = _string_arg_plan(sig, esc)
+function _emit_function_wrapper(::InlineEmitTarget, ::_OptionReturnSpec,
+                                sig::RustFunctionSignature, func_name, symbol_str::String,
+                                arg_syms, bindings, preserved, converted_args, frame)
+    return _generate_inline_option_wrapper(sig, func_name, symbol_str, arg_syms, bindings, preserved, converted_args, frame)
+end
 
-    if sig.return_kind == :result
-        return _generate_inline_result_wrapper(sig, func_name, symbol_str, arg_syms, bindings, preserved, converted_args, frame)
-    elseif sig.return_kind == :option
-        return _generate_inline_option_wrapper(sig, func_name, symbol_str, arg_syms, bindings, preserved, converted_args, frame)
-    elseif _uses_string_ffi(sig)
-        return _generate_inline_string_wrapper(sig, func_name, symbol_str, arg_syms)
-    end
+function _emit_function_wrapper(::InlineEmitTarget, ::_PreservingReturnSpec,
+                                sig::RustFunctionSignature, func_name, symbol_str::String,
+                                arg_syms, bindings, preserved, converted_args, frame)
+    return _generate_inline_string_wrapper(sig, func_name, symbol_str, arg_syms)
+end
 
+function _emit_function_wrapper(::InlineEmitTarget, ::AbstractReturnSpec,
+                                sig::RustFunctionSignature, func_name, symbol_str::String,
+                                arg_syms, bindings, preserved, converted_args, frame)
     # The one return decision (#276): the contract, or a failure naming the
     # signature — never a silent `Any`.
     julia_ret_type = ffi_return_symbol_or_throw(sig.return_type, sig.return_abi,
@@ -1130,6 +1128,33 @@ function _generate_single_wrapper(sig::RustFunctionSignature)
     end
 end
 
+"""
+    _generate_single_wrapper(sig::RustFunctionSignature) -> Union{Expr, Nothing}
+
+Generate a Julia wrapper function for a single Rust function signature.
+Uses direct function call instead of @rust macro for better scope handling.
+"""
+function _generate_single_wrapper(sig::RustFunctionSignature)
+    # The item every position below is filed under (#454), named before the
+    # argument plan, which records first.
+    _boundary_item!(_boundary_label(sig))
+    # An item the Rust codegen refuses gets no wrapper (#491).
+    _rust_refused_item!(sig.skip_reason, sig.name) && return nothing
+    sig.return_handle === nothing || return _owned_return_wrapper(sig; inline = true, escape = esc)
+    # The Julia wrapper keeps the Rust *name* (`add(1, 2)`); the call goes to
+    # the exported *symbol*, which since #279 is `rustcall_add`.
+    func_name = esc(Symbol(julia_function_name(sig)))
+    symbol_str = sig.symbol
+
+    # Build argument list with conversion (string arguments become (ptr, len)
+    # pairs kept alive with GC.@preserve, see `_string_arg_plan`)
+    arg_syms = [esc(Symbol(name)) for name in sig.arg_names]
+    bindings, preserved, converted_args, frame = _string_arg_plan(sig, esc)
+    return _emit_function_wrapper(InlineEmitTarget(), _classify_function_return(sig),
+                                  sig, func_name, symbol_str, arg_syms,
+                                  bindings, preserved, converted_args, frame)
+end
+
 # Insert the snapshot and its borrow checks after argument validation, but
 # before the argument plan pushes a callback frame. A failed image check must
 # neither enter Rust nor leave a callback frame behind.
@@ -1156,45 +1181,65 @@ function _inline_handle_target_bindings!(bindings, sig, target, frame, snapshot)
     return bindings
 end
 
+function _emit_preserving_call(::InlineEmitTarget, spec::_OwnedStringReturnSpec,
+                               sig::RustFunctionSignature, symbol_str::String,
+                               channel_sym::Symbol, raw_sym::Symbol, string_cache, call_args)
+    rust_name = sig.name
+    # The release function, panic channel and borrow identity all come from the
+    # very image executing the call, never a later name lookup.
+    snapshot = :($channel_sym = RustCall.resolve_call_target(
+        RustCall.module_symbol_library(@__MODULE__, $symbol_str), $symbol_str;
+        free_symbol = $(spec.free_symbol)))
+    call = quote
+        $raw_sym = RustCall.call_rust_function($channel_sym.func_ptr, RustCall.CRustString, $(call_args...))
+        RustCall.check_rust_panic_ptr($channel_sym.channel, $rust_name, $raw_sym, $channel_sym.free_ptr)
+        RustCall._take_owned_string($raw_sym, $channel_sym.free_ptr)
+    end
+    return snapshot, call
+end
+
+function _emit_preserving_call(::InlineEmitTarget, ::_BorrowedStringReturnSpec,
+                               sig::RustFunctionSignature, symbol_str::String,
+                               channel_sym::Symbol, raw_sym::Symbol, string_cache, call_args)
+    rust_name = sig.name
+    snapshot = :($channel_sym = RustCall.cached_call_target(
+        $string_cache, @__MODULE__, $symbol_str;
+        slice_args = $(_uses_slice_ffi(sig)), optional_owner_args = $(_uses_optional_owner_ffi(sig))))
+    call = quote
+        $raw_sym = RustCall.call_rust_function($channel_sym.func_ptr, RustCall.CRustStr, $(call_args...))
+        RustCall.check_rust_panic_ptr($channel_sym.channel, $rust_name)
+        RustCall._crust_str_to_julia($raw_sym)
+    end
+    return snapshot, call
+end
+
+function _emit_preserving_call(::InlineEmitTarget, ::AbstractReturnSpec,
+                               sig::RustFunctionSignature, symbol_str::String,
+                               channel_sym::Symbol, ::Symbol, string_cache, call_args)
+    rust_name = sig.name
+    snapshot = :($channel_sym = RustCall.cached_call_target(
+        $string_cache, @__MODULE__, $symbol_str;
+        slice_args = $(_uses_slice_ffi(sig)), optional_owner_args = $(_uses_optional_owner_ffi(sig))))
+    ret = ffi_return_symbol_or_throw(sig.return_type, sig.return_abi, _ffi_context(sig))
+    call = :(RustCall.guard_rust_panic_ptr(
+        RustCall.call_rust_function($channel_sym.func_ptr, $ret, $(call_args...)),
+        $channel_sym.channel, $rust_name))
+    return snapshot, call
+end
+
 # String / &str arguments and returns (#242): arguments travel as (ptr, len)
 # byte pairs kept alive with GC.@preserve; a `String` return is an owned
 # `<fn>_RustCallOwnedString` released through `<fn>_free_rust_string`, a `&str`
 # return a borrowed `<fn>_RustCallBorrowedString`.
 function _generate_inline_string_wrapper(sig, func_name, symbol_str, arg_syms)
     bindings, preserved, call_args, frame = _string_arg_plan(sig, esc)
-    c = _ffi_function_return(sig)
-    rust_name = sig.name
+    ret_spec = _classify_contract_return(_ffi_function_return(sig))
     channel_sym = _generated_local("panic_channel", sig.arg_names)
     raw_sym = _generated_local("string_result", sig.arg_names)
     string_cache = RustCall.CallTargetCache()
-    snapshot = if ffi_owned_string_return(c)
-        # The release function, panic channel and borrow identity all come
-        # from the very image executing the call, never a later name lookup.
-        :($channel_sym = RustCall.resolve_call_target(
-            RustCall.module_symbol_library(@__MODULE__, $symbol_str), $symbol_str;
-            free_symbol = $(c.free_symbol)))
-    else
-        :($channel_sym = RustCall.cached_call_target($string_cache, @__MODULE__, $symbol_str; slice_args = $(_uses_slice_ffi(sig)), optional_owner_args = $(_uses_optional_owner_ffi(sig))))
-    end
+    snapshot, call = _emit_preserving_call(InlineEmitTarget(), ret_spec, sig, String(symbol_str),
+                                           channel_sym, raw_sym, string_cache, call_args)
     _inline_handle_target_bindings!(bindings, sig, channel_sym, frame, snapshot)
-    call = if ffi_owned_string_return(c)
-        quote
-            $raw_sym = RustCall.call_rust_function($channel_sym.func_ptr, RustCall.CRustString, $(call_args...))
-            RustCall.check_rust_panic_ptr($channel_sym.channel, $rust_name, $raw_sym, $channel_sym.free_ptr)
-            RustCall._take_owned_string($raw_sym, $channel_sym.free_ptr)
-        end
-    elseif ffi_borrowed_string_return(c)
-        quote
-            $raw_sym = RustCall.call_rust_function($channel_sym.func_ptr, RustCall.CRustStr, $(call_args...))
-            RustCall.check_rust_panic_ptr($channel_sym.channel, $rust_name)
-            RustCall._crust_str_to_julia($raw_sym)
-        end
-    else
-        ret = ffi_return_symbol_or_throw(sig.return_type, sig.return_abi, _ffi_context(sig))
-        :(RustCall.guard_rust_panic_ptr(
-              RustCall.call_rust_function($channel_sym.func_ptr, $ret, $(call_args...)),
-              $channel_sym.channel, $rust_name))
-    end
     quote
         function $func_name($(arg_syms...))
             $(bindings...)
@@ -1388,6 +1433,95 @@ function convert_c_option_to_rust_option(c_option, ::Type{T},
     end
 end
 
+# Target-specific hooks for `_owned_return_wrapper` (#686).
+_emit_handle_scope(::InlineEmitTarget, ::Vector{String}) = nothing
+_emit_handle_scope(::CrateEmitTarget, scope::Vector{String}) = scope
+
+_emit_receiver_sym(::InlineEmitTarget) = :self
+_emit_receiver_sym(::CrateEmitTarget) = _emitter_local("self")
+
+_emit_owned_borrows(::InlineEmitTarget, item, method::Bool, receiver) =
+    method ? _inline_method_borrows(item; receiver = receiver) : _crate_call_borrows(item)
+_emit_owned_borrows(::CrateEmitTarget, item, method::Bool, receiver) =
+    method ? _crate_call_borrows(item; receiver = receiver) : _crate_call_borrows(item)
+
+_emit_owned_lib_value(::InlineEmitTarget, target::Symbol) = :($target.lib_name)
+_emit_owned_lib_value(::CrateEmitTarget, ::Symbol) = ""
+
+function _emit_owned_snapshot(::InlineEmitTarget, item, method::Bool, receiver,
+                              symbol::String, free_symbol::String, payload_symbol::String,
+                              borrows, fallible::Bool, target::Symbol,
+                              fp::Symbol, channel::Symbol, free::Symbol, alive::Symbol,
+                              free_channel::Symbol, payload::Symbol)
+    lib = receiver === nothing ?
+        @_emitted(:(RustCall.module_symbol_library(@__MODULE__, $symbol))) :
+        @_emitted(:(getfield($receiver, :lib_name)))
+    return @_emitted quote
+        $target = RustCall._check_inline_call_borrows(
+            RustCall.resolve_call_target($lib, $symbol; free_symbol = $free_symbol),
+            $borrows;
+            slice_symbol = $(_uses_slice_ffi(item) ? symbol : ""),
+            optional_symbol = $(_uses_optional_owner_ffi(item) ? symbol : ""),
+        )
+        RustCall._require_owned_return_abi($target.handle, $symbol)
+        $(
+            fallible ?
+            @_emitted(
+                :(RustCall.Libdl.dlsym($target.handle, $symbol * "_boxed_result_v1"))
+            ) : nothing
+        )
+        $fp, $channel, $free, $alive, $free_channel = $target.func_ptr,
+        $target.channel,
+        $target.free_ptr,
+        $target.alive,
+        $target.free_channel
+        $payload = $(
+            isempty(payload_symbol) ? @_emitted(:(Ptr{Cvoid}(C_NULL))) :
+            @_emitted(:(RustCall.Libdl.dlsym($target.handle, $payload_symbol)))
+        )
+    end
+end
+
+function _emit_owned_snapshot(::CrateEmitTarget, ::Any, method::Bool, ::Any,
+                              symbol::String, free_symbol::String, payload_symbol::String,
+                              borrows, fallible::Bool, ::Symbol,
+                              fp::Symbol, channel::Symbol, free::Symbol, alive::Symbol,
+                              free_channel::Symbol, payload::Symbol)
+    cache = _target_cache_name(method ? :m : :fn, symbol)
+    return fallible ?
+        @_emitted(
+            :(
+                ($fp, $channel, $free, $alive, $free_channel, $payload) =
+                    _ctor_result_target(
+                        $cache,
+                        $symbol,
+                        $free_symbol,
+                        $payload_symbol;
+                        borrows = $borrows,
+                    )
+            )
+        ) :
+        @_emitted quote
+            $fp, $channel, $free, $alive, $free_channel =
+                _ctor_target($cache, $symbol, $free_symbol; borrows = $borrows)
+            $payload = Ptr{Cvoid}(C_NULL)
+        end
+end
+
+function _emit_owned_wrapper_decls!(result::Expr, ::InlineEmitTarget, definition::Expr,
+                                    ::Bool, ::String, ::Any, ::Bool)
+    push!(result.args, definition)
+    return result
+end
+
+function _emit_owned_wrapper_decls!(result::Expr, ::CrateEmitTarget, definition::Expr,
+                                    method::Bool, symbol::String, fname, should_export::Bool)
+    push!(result.args, _target_cache_const(method ? :m : :fn, symbol))
+    push!(result.args, definition)
+    should_export && push!(result.args, Expr(:export, fname))
+    return result
+end
+
 # One explicit owned-return plan, shared by all three Julia emitters. The
 # front doors supply only the function declaration and the existing image
 # snapshot flavour; the selected owner, payload and adoption rules live here.
@@ -1398,6 +1532,7 @@ function _owned_return_wrapper(
     escape::Function = identity,
     bare::Bool = true,
 )
+    target_kind = _emit_target(inline)
     owner = item.return_handle
     owner === nothing &&
         throw(ArgumentError("an explicit owned return needs return_handle metadata"))
@@ -1412,16 +1547,16 @@ function _owned_return_wrapper(
         throw(RustError("explicit owned return must declare a boxed return ABI"))
     method = info !== nothing
     scope = method ? info.module_path : item.module_path
-    type_ref = _handle_type_ref(owner, inline ? nothing : scope, escape)
+    handle_scope = _emit_handle_scope(target_kind, scope)
+    type_ref = _handle_type_ref(owner, handle_scope, escape)
     T = _emitter_local("owned_type")
     symbol = method ? method_wrapper_symbol(info.ffi_name, item) : item.symbol
     free_symbol = ffi_struct_free_symbol(owner.ffi_name)
-    receiver =
-        method && !item.is_static ? (inline ? :self : _emitter_local("self")) : nothing
+    receiver = method && !item.is_static ? _emit_receiver_sym(target_kind) : nothing
     bindings, preserved, args, frame =
         method ?
-        _string_arg_plan(item, escape; handle_scope = inline ? nothing : scope, receiver) :
-        _string_arg_plan(item, escape; handle_scope = inline ? nothing : scope)
+        _string_arg_plan(item, escape; handle_scope = handle_scope, receiver) :
+        _string_arg_plan(item, escape; handle_scope = handle_scope)
     if method && item.is_static && item.is_constructor && length(item.arg_names) == 1
         argument = escape(Symbol(only(item.arg_names)))
         pushfirst!(
@@ -1448,12 +1583,7 @@ function _owned_return_wrapper(
         pushfirst!(preserved, receiver)
         pushfirst!(args, @_emitted(:(getfield($receiver, :ptr))))
     end
-    borrows =
-        method ?
-        (
-            inline ? _inline_method_borrows(item; receiver = receiver) :
-            _crate_call_borrows(item; receiver = receiver)
-        ) : _crate_call_borrows(item)
+    borrows = _emit_owned_borrows(target_kind, item, method, receiver)
     target = _emitter_local("owned_target")
     fp, channel, free, alive, free_channel, payload = (
         _emitter_local(n) for n in (
@@ -1485,65 +1615,16 @@ function _owned_return_wrapper(
     err_slot = fallible ? _emitted_type(err_slot) : nothing
     string_owner = method ? _method_string_owner(item, info.ffi_name) : item.ffi_name
     payload_symbol = fallible ? _payload_free_symbol(string_owner, (item.err_abi,)) : ""
-    lib =
-        inline ?
-        (
-            receiver === nothing ?
-            @_emitted(:(RustCall.module_symbol_library(@__MODULE__, $symbol))) :
-            @_emitted(:(getfield($receiver, :lib_name)))
-        ) : ""
-    snapshot = if inline
-        @_emitted quote
-            $target = RustCall._check_inline_call_borrows(
-                RustCall.resolve_call_target($lib, $symbol; free_symbol = $free_symbol),
-                $borrows;
-                slice_symbol = $(_uses_slice_ffi(item) ? symbol : ""),
-                optional_symbol = $(_uses_optional_owner_ffi(item) ? symbol : ""),
-            )
-            RustCall._require_owned_return_abi($target.handle, $symbol)
-            $(
-                fallible ?
-                @_emitted(
-                    :(RustCall.Libdl.dlsym($target.handle, $symbol * "_boxed_result_v1"))
-                ) : nothing
-            )
-            $fp, $channel, $free, $alive, $free_channel = $target.func_ptr,
-            $target.channel,
-            $target.free_ptr,
-            $target.alive,
-            $target.free_channel
-            $payload = $(
-                isempty(payload_symbol) ? @_emitted(:(Ptr{Cvoid}(C_NULL))) :
-                @_emitted(:(RustCall.Libdl.dlsym($target.handle, $payload_symbol)))
-            )
-        end
-    else
-        cache = _target_cache_name(method ? :m : :fn, symbol)
-        fallible ?
-        @_emitted(
-            :(
-                ($fp, $channel, $free, $alive, $free_channel, $payload) =
-                    _ctor_result_target(
-                        $cache,
-                        $symbol,
-                        $free_symbol,
-                        $payload_symbol;
-                        borrows = $borrows,
-                    )
-            )
-        ) :
-        @_emitted quote
-            $fp, $channel, $free, $alive, $free_channel =
-                _ctor_target($cache, $symbol, $free_symbol; borrows = $borrows)
-            $payload = Ptr{Cvoid}(C_NULL)
-        end
-    end
+    snapshot = _emit_owned_snapshot(target_kind, item, method, receiver, symbol, free_symbol,
+                                    payload_symbol, borrows, fallible, target, fp, channel,
+                                    free, alive, free_channel, payload)
     snapshot = @_emitted quote
         $snapshot
         $free != C_NULL || error("explicit owned return from " * $symbol * " has no selected owner destructor")
     end
     insert!(bindings, frame === nothing ? length(bindings) + 1 : length(bindings), snapshot)
-    lib_value = inline ? :($target.lib_name) : ""
+    lib_value = _emit_owned_lib_value(target_kind, target)
+    inline_flag = _emit_target_is_inline(target_kind)
     adopt(pointer) = @_emitted(
         :(RustCall._adopt_owned_return(
             $T,
@@ -1552,7 +1633,7 @@ function _owned_return_wrapper(
             $free,
             $alive,
             $free_channel,
-            $inline,
+            $inline_flag,
         ))
     )
     ctype =
@@ -1619,11 +1700,8 @@ function _owned_return_wrapper(
     end
     definition = Expr(:function, decl, body)
     result = Expr(:block)
-    inline || push!(result.args, _target_cache_const(method ? :m : :fn, symbol))
-    push!(result.args, definition)
-    if !inline && (!method || !item.is_static || !item.is_constructor)
-        push!(result.args, Expr(:export, fname))
-    end
+    should_export = !method || !item.is_static || !item.is_constructor
+    _emit_owned_wrapper_decls!(result, target_kind, definition, method, symbol, fname, should_export)
     if method && item.is_static && !item.is_constructor && bare
         delegate_args = [_emitter_local("owned_arg$i") for i in eachindex(arg_names)]
         push!(
