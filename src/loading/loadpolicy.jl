@@ -957,6 +957,142 @@ unused, but *closing* it is only correct for a caller that opened it — which i
 a handle the caller still owns, or one that was never a real `dlopen` result,
 is a segfault inside the dynamic loader.
 """
+function _adopt_artifact_locked!(::AbstractArtifactRegistry,
+                                 policy::LoadPolicy, handle::Ptr{Cvoid}, name::String,
+                                 lib_path::String, assumed::Bool)
+    retired = get(RETIRED_HANDLES, handle, nothing)
+    alive = something(registered_alive_for_handle(handle),
+                      retired === nothing ? nothing : retired.alive, Ref(true))
+    HANDLE_ONLY_ALIVE[handle] = alive
+    ARTIFACT_ALIVE[name] = alive
+    # A live helper/module-local owner revives the image just like a
+    # registry owner. Its old retirement must no longer flip the
+    # shared flag or reclaim the opens this owner now relies on.
+    delete!(RETIRED_HANDLES, handle)
+    return (LoadedArtifact(name, handle, lib_path, policy, alive, assumed, 0), C_NULL)
+end
+
+function _adopt_artifact_locked!(::_RustLibrariesRegistry, ::_InsertOnlyMode,
+                                 policy::LoadPolicy, handle::Ptr{Cvoid}, name::String,
+                                 lib_path::String, cache::Dict{String, Ptr{Cvoid}},
+                                 metadata, assumed::Bool, set_current::Bool)
+    if haskey(RUST_LIBRARIES, name)
+        existing, _ = RUST_LIBRARIES[name]
+        alive = get!(() -> Ref(true), ARTIFACT_ALIVE, name)
+        artifact = LoadedArtifact(name, existing, lib_path, policy, alive, assumed, false,
+                                  get(ARTIFACT_GENERATIONS, name, 0))
+        return (artifact, handle)
+    end
+    return _adopt_artifact_locked!(_RustLibrariesRegistry(), _ReplaceMode(),
+                                   policy, handle, name, lib_path, cache,
+                                   metadata, assumed, set_current)
+end
+
+function _adopt_artifact_locked!(::_RustLibrariesRegistry, ::_ReplaceMode,
+                                 policy::LoadPolicy, handle::Ptr{Cvoid}, name::String,
+                                 lib_path::String, cache::Dict{String, Ptr{Cvoid}},
+                                 metadata, assumed::Bool, set_current::Bool)
+    duplicate = C_NULL
+    replaced = haskey(RUST_LIBRARIES, name) ? RUST_LIBRARIES[name][1] : C_NULL
+    install_library_metadata!(name, metadata)
+    # One flag per *image*, not per registration. Re-registering the same
+    # handle — the same file opened again, which `dlopen` refcounts and
+    # answers with the same image — is the same lifetime, so it keeps the
+    # same flag; giving it a new one would orphan the old, and objects
+    # holding it would never learn that the image closed. A genuinely
+    # different image gets a flag of its own, and the previous flag is left
+    # `true` because that image is still mapped and its objects must still
+    # free through it (`RETIRED_HANDLES`).
+    previous_alive = get(ARTIFACT_ALIVE, name, nothing)
+    # ...and that includes an image that was *unloaded* and is being opened
+    # again. `unload_library(name)` retires the image without closing it,
+    # so it stays mapped and the objects it produced hold its flag. The
+    # loader answers the next `dlopen` of that path with the same handle;
+    # minting a fresh flag for it would leave those objects watching a flag
+    # nobody will ever flip, while the image they point into could later be
+    # closed under a different one. The retired record's flag *is* this
+    # image's flag, so it is adopted and the record retired no more.
+    retired = get(RETIRED_HANDLES, handle, nothing)
+    # ...and it includes the same path opened under a *second name* while
+    # the first is still live. `dlopen` refcounts and returns the same
+    # image, so this is one lifetime with two registry rows; a fresh flag
+    # here would be a second flag for one image, and `unload_artifact!`
+    # retires with only one of them — the other is dropped and never
+    # flipped, leaving objects that captured it live forever over unmapped
+    # code (#291 item 4).
+    alive = if previous_alive !== nothing && replaced == handle
+        previous_alive
+    elseif retired !== nothing
+        retired.alive
+    else
+        something(registered_alive_for_handle(handle), Ref(true))
+    end
+    ARTIFACT_ALIVE[name] = alive
+    RUST_LIBRARIES[name] = (handle, cache)
+    ARTIFACT_IMAGE_PATHS[name] = lib_path
+    # This image is live again, so it is no longer retired: a record left
+    # behind would let a later `close = true` close an image that is in
+    # the registry (and flip a flag that belongs to a live generation).
+    # The owned opens it accounted for stay in `OWNED_HANDLES`, which is
+    # the single count of what the process still owes.
+    delete!(RETIRED_HANDLES, handle)
+    # Module-local copies of the handle move in the same critical section,
+    # so a generated `@rust_crate` module's fast path can never read a
+    # handle that has been replaced out from under it.
+    generation = _next_artifact_generation!(name)
+    _update_handle_mirrors!(name, handle, alive, generation)
+    # After the swap, so `library_names_for_handle` sees the *new* mapping:
+    # an old handle still live under an alias has not left the registry.
+    if replaced != C_NULL && replaced != handle
+        _record_retired!(replaced, String[name], previous_alive)
+    elseif replaced == handle
+        # The same file opened again: `dlopen` refcounts and hands back the
+        # image that is already registered. That is not a retirement — but
+        # it *is* a second owned open of one image behind a single registry
+        # entry, and only one close is ever owed for that entry. Balance it
+        # here exactly as the `:insert_only` loser is balanced, or the last
+        # loader reference would be unreclaimable and the image would stay
+        # mapped for the life of the process.
+        duplicate = handle
+    end
+    set_current && (CURRENT_LIB[] = name)
+    return (LoadedArtifact(name, handle, lib_path, policy, alive, assumed, generation), duplicate)
+end
+
+function _adopt_artifact_with_registry!(registry::AbstractArtifactRegistry,
+                                        ::AbstractRegistrationMode,
+                                        policy::LoadPolicy, handle::Ptr{Cvoid},
+                                        name::String, lib_path::String,
+                                        symbols, return_types, generics, eager,
+                                        assumed::Bool, set_current::Bool)
+    return lock(REGISTRY_LOCK) do
+        _adopt_artifact_locked!(registry, policy, handle, name, lib_path, assumed)
+    end
+end
+
+function _adopt_artifact_with_registry!(registry::_RustLibrariesRegistry,
+                                        mode::AbstractRegistrationMode,
+                                        policy::LoadPolicy, handle::Ptr{Cvoid},
+                                        name::String, lib_path::String,
+                                        symbols, return_types, generics, eager,
+                                        assumed::Bool, set_current::Bool)
+    # Resolve on the supplied image before entering STATE. Registration still
+    # publishes the complete cache and metadata together; dynamic symbol
+    # resolution can execute loader code and must not hold the registry lock.
+    cache = Dict{String, Ptr{Cvoid}}()
+    for symbol in eager
+        name_ = String(symbol)
+        found = Libdl.dlsym(handle, name_; throw_error = false)
+        (found === nothing || found == C_NULL) && continue
+        cache[name_] = found
+    end
+    metadata = prepare_library_metadata(symbols, return_types, generics)
+    return lock(REGISTRY_LOCK) do
+        _adopt_artifact_locked!(registry, mode, policy, handle, name, lib_path,
+                                cache, metadata, assumed, set_current)
+    end
+end
+
 function adopt_artifact!(policy::LoadPolicy, handle::Ptr{Cvoid};
                          lib_name::AbstractString,
                          path::AbstractString = "",
@@ -975,111 +1111,12 @@ function adopt_artifact!(policy::LoadPolicy, handle::Ptr{Cvoid};
     assumed = snapshot_env === nothing ? must_assume_unwind(policy) :
               must_assume_unwind(policy, snapshot_env)
 
-    # Resolve on the supplied image before entering STATE. Registration still
-    # publishes the complete cache and metadata together; dynamic symbol
-    # resolution can execute loader code and must not hold the registry lock.
-    cache = Dict{String, Ptr{Cvoid}}()
-    if registers_in_rust_libraries(policy)
-        for symbol in eager
-            name_ = String(symbol)
-            found = Libdl.dlsym(handle, name_; throw_error = false)
-            (found === nothing || found == C_NULL) && continue
-            cache[name_] = found
-        end
-    end
-
-    duplicate = C_NULL
-    replaced = C_NULL
-    metadata = registers_in_rust_libraries(policy) ?
-               prepare_library_metadata(symbols, return_types, generics) : nothing
-    artifact = lock(REGISTRY_LOCK) do
-        if !registers_in_rust_libraries(policy)
-            retired = get(RETIRED_HANDLES, handle, nothing)
-            alive = something(registered_alive_for_handle(handle),
-                              retired === nothing ? nothing : retired.alive, Ref(true))
-            HANDLE_ONLY_ALIVE[handle] = alive
-            ARTIFACT_ALIVE[name] = alive
-            # A live helper/module-local owner revives the image just like a
-            # registry owner. Its old retirement must no longer flip the
-            # shared flag or reclaim the opens this owner now relies on.
-            delete!(RETIRED_HANDLES, handle)
-            return LoadedArtifact(name, handle, lib_path, policy, alive,
-                                  assumed, 0)
-        end
-        if policy.registration_mode === :insert_only && haskey(RUST_LIBRARIES, name)
-            duplicate = handle
-            existing, _ = RUST_LIBRARIES[name]
-            alive = get!(() -> Ref(true), ARTIFACT_ALIVE, name)
-            return LoadedArtifact(name, existing, lib_path, policy, alive, assumed, false,
-                                  get(ARTIFACT_GENERATIONS, name, 0))
-        end
-        if haskey(RUST_LIBRARIES, name)
-            replaced = RUST_LIBRARIES[name][1]
-        end
-        install_library_metadata!(name, metadata)
-        # One flag per *image*, not per registration. Re-registering the same
-        # handle — the same file opened again, which `dlopen` refcounts and
-        # answers with the same image — is the same lifetime, so it keeps the
-        # same flag; giving it a new one would orphan the old, and objects
-        # holding it would never learn that the image closed. A genuinely
-        # different image gets a flag of its own, and the previous flag is left
-        # `true` because that image is still mapped and its objects must still
-        # free through it (`RETIRED_HANDLES`).
-        previous_alive = get(ARTIFACT_ALIVE, name, nothing)
-        # ...and that includes an image that was *unloaded* and is being opened
-        # again. `unload_library(name)` retires the image without closing it,
-        # so it stays mapped and the objects it produced hold its flag. The
-        # loader answers the next `dlopen` of that path with the same handle;
-        # minting a fresh flag for it would leave those objects watching a flag
-        # nobody will ever flip, while the image they point into could later be
-        # closed under a different one. The retired record's flag *is* this
-        # image's flag, so it is adopted and the record retired no more.
-        retired = get(RETIRED_HANDLES, handle, nothing)
-        # ...and it includes the same path opened under a *second name* while
-        # the first is still live. `dlopen` refcounts and returns the same
-        # image, so this is one lifetime with two registry rows; a fresh flag
-        # here would be a second flag for one image, and `unload_artifact!`
-        # retires with only one of them — the other is dropped and never
-        # flipped, leaving objects that captured it live forever over unmapped
-        # code (#291 item 4).
-        alive = if previous_alive !== nothing && replaced == handle
-            previous_alive
-        elseif retired !== nothing
-            retired.alive
-        else
-            something(registered_alive_for_handle(handle), Ref(true))
-        end
-        ARTIFACT_ALIVE[name] = alive
-        RUST_LIBRARIES[name] = (handle, cache)
-        ARTIFACT_IMAGE_PATHS[name] = lib_path
-        # This image is live again, so it is no longer retired: a record left
-        # behind would let a later `close = true` close an image that is in
-        # the registry (and flip a flag that belongs to a live generation).
-        # The owned opens it accounted for stay in `OWNED_HANDLES`, which is
-        # the single count of what the process still owes.
-        delete!(RETIRED_HANDLES, handle)
-        # Module-local copies of the handle move in the same critical section,
-        # so a generated `@rust_crate` module's fast path can never read a
-        # handle that has been replaced out from under it.
-        generation = _next_artifact_generation!(name)
-        _update_handle_mirrors!(name, handle, alive, generation)
-        # After the swap, so `library_names_for_handle` sees the *new* mapping:
-        # an old handle still live under an alias has not left the registry.
-        if replaced != C_NULL && replaced != handle
-            _record_retired!(replaced, String[name], previous_alive)
-        elseif replaced == handle
-            # The same file opened again: `dlopen` refcounts and hands back the
-            # image that is already registered. That is not a retirement — but
-            # it *is* a second owned open of one image behind a single registry
-            # entry, and only one close is ever owed for that entry. Balance it
-            # here exactly as the `:insert_only` loser is balanced, or the last
-            # loader reference would be unreclaimable and the image would stay
-            # mapped for the life of the process.
-            duplicate = handle
-        end
-        set_current && (CURRENT_LIB[] = name)
-        return LoadedArtifact(name, handle, lib_path, policy, alive, assumed, generation)
-    end
+    registry = _artifact_registry(policy)
+    mode = _registration_mode(policy)
+    artifact, duplicate = _adopt_artifact_with_registry!(
+        registry, mode, policy, handle, name, lib_path,
+        symbols, return_types, generics, eager, assumed, set_current,
+    )
 
     # dlclose outside the lock: it runs destructors in the image. Only a
     # handle this call is responsible for — see `close_duplicate`. A *duplicate*

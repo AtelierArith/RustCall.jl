@@ -144,6 +144,65 @@ const _VALID_REGISTRIES = (:rust_libraries, :module_local, :helper_slot, :none)
 const _VALID_KEY_KINDS = (:content_hash, :lib_basename, :crate_lib_name, :none)
 const _VALID_REGISTRATION_MODES = (:replace, :insert_only)
 
+abstract type AbstractPanicStrategy end
+struct _AbortPanic <: AbstractPanicStrategy end
+struct _UnwindPanic <: AbstractPanicStrategy end
+struct _CargoDefaultPanic <: AbstractPanicStrategy end
+struct _CrateProfilePanic <: AbstractPanicStrategy end
+
+function _panic_strategy(s::Symbol)::AbstractPanicStrategy
+    s === :abort && return _AbortPanic()
+    s === :unwind && return _UnwindPanic()
+    s === :cargo_default && return _CargoDefaultPanic()
+    s === :crate_profile && return _CrateProfilePanic()
+    throw(ArgumentError("invalid panic_strategy $(s); expected one of $(_VALID_PANIC_STRATEGIES)"))
+end
+
+_panic_strategy(policy::LoadPolicy) = _panic_strategy(policy.panic_strategy)
+
+_panic_strategy_symbol(::_AbortPanic) = :abort
+_panic_strategy_symbol(::_UnwindPanic) = :unwind
+_panic_strategy_symbol(::_CargoDefaultPanic) = :cargo_default
+_panic_strategy_symbol(::_CrateProfilePanic) = :crate_profile
+
+abstract type AbstractArtifactRegistry end
+struct _RustLibrariesRegistry <: AbstractArtifactRegistry end
+struct _ModuleLocalRegistry <: AbstractArtifactRegistry end
+struct _HelperSlotRegistry <: AbstractArtifactRegistry end
+struct _NoRegistry <: AbstractArtifactRegistry end
+
+function _artifact_registry(r::Symbol)::AbstractArtifactRegistry
+    r === :rust_libraries && return _RustLibrariesRegistry()
+    r === :module_local && return _ModuleLocalRegistry()
+    r === :helper_slot && return _HelperSlotRegistry()
+    r === :none && return _NoRegistry()
+    throw(ArgumentError("invalid registry $(r); expected one of $(_VALID_REGISTRIES)"))
+end
+
+_artifact_registry(policy::LoadPolicy) = _artifact_registry(policy.registry)
+
+_registers_in_rust_libraries(::_RustLibrariesRegistry) = true
+_registers_in_rust_libraries(::AbstractArtifactRegistry) = false
+
+_validate_registry_key_kind(::_RustLibrariesRegistry, ::Symbol) = nothing
+function _validate_registry_key_kind(::AbstractArtifactRegistry, key_kind::Symbol)
+    key_kind === :none ||
+        throw(ArgumentError("registry_key_kind must be :none unless registry is :rust_libraries"))
+    return nothing
+end
+
+abstract type AbstractRegistrationMode end
+struct _ReplaceMode <: AbstractRegistrationMode end
+struct _InsertOnlyMode <: AbstractRegistrationMode end
+
+function _registration_mode(m::Symbol)::AbstractRegistrationMode
+    m === :replace && return _ReplaceMode()
+    m === :insert_only && return _InsertOnlyMode()
+    throw(ArgumentError("invalid registration_mode $(m); expected one of $(_VALID_REGISTRATION_MODES)"))
+end
+
+_registration_mode(policy::LoadPolicy) = _registration_mode(policy.registration_mode)
+
 """
     LoadPolicy(name; kwargs...) -> LoadPolicy
 
@@ -168,17 +227,12 @@ function LoadPolicy(name::AbstractString;
                     call_sites::AbstractVector{<:AbstractString} = String[],
                     issues::AbstractVector{<:Integer} = Int[],
                     notes::AbstractString = "")
-    panic_strategy in _VALID_PANIC_STRATEGIES ||
-        throw(ArgumentError("invalid panic_strategy $(panic_strategy); expected one of $(_VALID_PANIC_STRATEGIES)"))
-    registry in _VALID_REGISTRIES ||
-        throw(ArgumentError("invalid registry $(registry); expected one of $(_VALID_REGISTRIES)"))
+    _panic_strategy(panic_strategy)
+    reg = _artifact_registry(registry)
     registry_key_kind in _VALID_KEY_KINDS ||
         throw(ArgumentError("invalid registry_key_kind $(registry_key_kind); expected one of $(_VALID_KEY_KINDS)"))
-    registration_mode in _VALID_REGISTRATION_MODES ||
-        throw(ArgumentError("invalid registration_mode $(registration_mode); expected one of $(_VALID_REGISTRATION_MODES)"))
-    if registry !== :rust_libraries && registry_key_kind !== :none
-        throw(ArgumentError("registry_key_kind must be :none unless registry is :rust_libraries"))
-    end
+    _registration_mode(registration_mode)
+    _validate_registry_key_kind(reg, registry_key_kind)
     flags = UInt32(dlopen_flags)
     return LoadPolicy(String(name), flags,
                       (flags & UInt32(Libdl.RTLD_GLOBAL)) != 0,
@@ -487,10 +541,11 @@ strategy is stated at every compile site, and so that the flag list of a policy
 is evidence of what was built (the panic parity test compares the two inline
 doors through this function).
 """
-function rustc_panic_flags(policy::LoadPolicy)
-    policy.panic_strategy in (:crate_profile, :cargo_default) && return missing
-    return ["-C", "panic=$(policy.panic_strategy)"]
-end
+_rustc_panic_flags(::_AbortPanic) = ["-C", "panic=abort"]
+_rustc_panic_flags(::_UnwindPanic) = ["-C", "panic=unwind"]
+_rustc_panic_flags(::Union{_CargoDefaultPanic, _CrateProfilePanic}) = missing
+
+rustc_panic_flags(policy::LoadPolicy) = _rustc_panic_flags(_panic_strategy(policy))
 
 """
     cargo_profile_panic_line(policy::LoadPolicy) -> Union{String, Nothing}
@@ -515,11 +570,12 @@ those doors — the manifest is the user's — so there is no line for it to wri
 A crate that pins `panic = "abort"` itself aborts on a panic, which is the
 user's decision and is documented as such.
 """
-function cargo_profile_panic_line(policy::LoadPolicy)
-    policy.panic_strategy === :crate_profile && return missing
-    policy.panic_strategy === :cargo_default && return nothing
-    return "panic = \"$(policy.panic_strategy)\""
-end
+_cargo_profile_panic_line(::_AbortPanic) = "panic = \"abort\""
+_cargo_profile_panic_line(::_UnwindPanic) = "panic = \"unwind\""
+_cargo_profile_panic_line(::_CargoDefaultPanic) = nothing
+_cargo_profile_panic_line(::_CrateProfilePanic) = missing
+
+cargo_profile_panic_line(policy::LoadPolicy) = _cargo_profile_panic_line(_panic_strategy(policy))
 
 """
     cargo_panic_env_var(policy::LoadPolicy) -> String
@@ -566,12 +622,16 @@ The related cache-*identity* problem — two artifacts built under different
 (`src/artifacts/artifact_id.jl`, #272, #278); this function models only the resolution,
 not the key.
 """
-function effective_panic_strategy(policy::LoadPolicy; env = ENV)
-    policy.panic_strategy === :cargo_default || return policy.panic_strategy
+_resolve_panic_strategy(strategy::AbstractPanicStrategy, ::LoadPolicy, env)::AbstractPanicStrategy =
+    strategy
+function _resolve_panic_strategy(::_CargoDefaultPanic, policy::LoadPolicy, env)::AbstractPanicStrategy
     raw = get(env, cargo_panic_env_var(policy), "")
     value = lowercase(strip(String(raw)))
-    value == "abort" && return :abort
-    return :unwind
+    return value == "abort" ? _AbortPanic() : _UnwindPanic()
+end
+
+function effective_panic_strategy(policy::LoadPolicy; env = ENV)
+    return _panic_strategy_symbol(_resolve_panic_strategy(_panic_strategy(policy), policy, env))
 end
 
 effective_panic_strategy(policy::LoadPolicy, snapshot_env::Union{AbstractDict, AbstractString}) =
@@ -620,11 +680,13 @@ Routes through `effective_panic_strategy`, so a `:cargo_default` policy answers
 need a decision rather than a fact should use `must_assume_unwind`, which
 resolves the unknown conservatively.
 """
+_requires_catch_unwind(::_UnwindPanic) = true
+_requires_catch_unwind(::_AbortPanic) = false
+_requires_catch_unwind(::_CrateProfilePanic) = missing
+
 function requires_catch_unwind_boundary(policy::LoadPolicy; env = ENV)
     policy.boundary_catches_panics && return false
-    strategy = effective_panic_strategy(policy; env)
-    strategy === :crate_profile && return missing
-    return strategy === :unwind
+    return _requires_catch_unwind(_resolve_panic_strategy(_panic_strategy(policy), policy, env))
 end
 
 # Same build-time-snapshot contract as effective_panic_strategy: pass the
@@ -641,9 +703,12 @@ the artifact is known to abort or the boundary already catches.  An unknown
 a panic that cannot happen is merely redundant, while a missing boundary on an
 unwinding artifact is undefined behaviour (#244).
 """
+_must_assume_unwind(::_AbortPanic) = false
+_must_assume_unwind(::AbstractPanicStrategy) = true
+
 function must_assume_unwind(policy::LoadPolicy; env = ENV)
     policy.boundary_catches_panics && return false
-    return effective_panic_strategy(policy; env) !== :abort
+    return _must_assume_unwind(_resolve_panic_strategy(_panic_strategy(policy), policy, env))
 end
 
 must_assume_unwind(policy::LoadPolicy, snapshot_env::Union{AbstractDict, AbstractString}) =
@@ -655,7 +720,8 @@ must_assume_unwind(policy::LoadPolicy, snapshot_env::Union{AbstractDict, Abstrac
 Whether `load_artifact!` / `adopt_artifact!` register the image in
 `RUST_LIBRARIES`.
 """
-registers_in_rust_libraries(policy::LoadPolicy) = policy.registry === :rust_libraries
+registers_in_rust_libraries(policy::LoadPolicy) =
+    _registers_in_rust_libraries(_artifact_registry(policy))
 
 """
     finalizer_frees(policy::LoadPolicy) -> Bool
