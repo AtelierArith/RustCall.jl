@@ -658,6 +658,20 @@ end
 struct _ResultReturnSpec <: AbstractReturnSpec end
 struct _PyResultReturnSpec <: AbstractReturnSpec end
 struct _OptionReturnSpec <: AbstractReturnSpec end
+struct _BoxedStructReturnSpec <: AbstractReturnSpec end
+struct _BoxedResultReturnSpec <: AbstractReturnSpec end
+
+function _classify_payload_return(return_kind::Symbol)::AbstractReturnSpec
+    return_kind === :result && return _ResultReturnSpec()
+    return_kind === :option && return _OptionReturnSpec()
+    throw(ArgumentError("expected `:result` or `:option` payload return kind, got $(repr(return_kind))"))
+end
+
+abstract type AbstractMethodReceiver end
+
+struct _ConstructorReceiver <: AbstractMethodReceiver end
+struct _StaticReceiver <: AbstractMethodReceiver end
+struct _InstanceReceiver <: AbstractMethodReceiver end
 
 function _classify_contract_return(c::FFIContract)::AbstractReturnSpec
     if ffi_owned_string_return(c)
