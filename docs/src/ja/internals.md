@@ -563,6 +563,297 @@ const STATE = Base.Lockable(RustCallState(Dict{Symbol, Any}()))
 
 RustBox / Rc / Arc / Vec は `rustcall_helpers` の具体型別 C 関数で実装します。Pkg.build が作り、`__init__` が同じロード経路で開き、memory.jl がシンボルを選びます。欠けてもパッケージは読めますが、これらの型は使えません。
 
+## [内部設計における多重ディスパッチ](@id Multiple-dispatch-in-the-internal-design)
+
+Julia 側の実装では、以前は複数の `if` / `elseif`、ABI を表す文字列、
+真偽値や位置依存のタプルで処理していた判断を型で表現します。
+基本方針は **境界で分類し、分類した表現の型に基づいてディスパッチする**
+ことです。マニフェスト、`FFIContract`、`LoadPolicy` は従来の表現を
+維持し、内部の型がその処理方法を表します。
+
+これは利用者が `@rust` で関数を呼ぶときの Julia 引数の型による
+ディスパッチとは別の仕組みです。以下の多くはラッパーの式を生成する
+段階で行われ、生成された Rust 呼び出しのたびに行われるわけではありません。
+内部型やアンダースコアで始まるメソッドは実装詳細であり、拡張用 API や
+生成 ABI の保証ではありません。
+
+### [所有権管理と破棄](@id Ownership-and-destruction)
+
+`src/ffi/types.jl` の型階層は、ヘルパーライブラリに支えられた所有権
+ラッパーが共通して持つ操作を表します。
+
+```text
+AbstractRustOwned{T}
+├── AbstractRustSmartPtr{T}
+│   ├── RustBox{T}
+│   └── AbstractRustRefCounted{T}
+│       ├── RustRc{T}
+│       └── RustArc{T}
+└── RustVec{T}
+```
+
+`RustPtr` と `RustRef` はこの所有権型階層には含まれません。
+`Base.cconvert`、`Base.unsafe_convert`、`is_valid`、`is_dropped` は
+`AbstractRustOwned` 上のメソッドを共有します。`src/ffi/memory.jl` の
+`drop!` は4種類の所有権ラッパーで生存期間の処理を共有し、
+`_create_smart_ptr` はスマートポインタに、`clone` は参照カウント型
+だけに適用されます。従来の `create_rust_*` / `drop_rust_*` も
+対応する共通処理に委譲します。
+
+たとえばベクトルのデストラクタと単一ポインタを所有する型のデストラクタは
+同じ C ABI では呼べません。条件分岐で判断するなら、概念的には次のように
+なります（旧ソースの逐語的な引用ではありません）。
+
+```julia
+if x isa RustVec
+    # Pass the complete (ptr, len, cap) aggregate.
+else
+    # Pass one pointer.
+end
+```
+
+現在はこの違いを2つのメソッドで表現します
+（`src/ffi/memory.jl` より）。
+
+```julia
+_ccall_ownership_drop(x::AbstractRustSmartPtr, fn_ptr::Ptr{Cvoid}) =
+    ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), x.ptr)
+
+_ccall_ownership_drop(x::RustVec, fn_ptr::Ptr{Cvoid}) =
+    ccall(fn_ptr, Cvoid, (CRustVec,), CRustVec(x.ptr, x.len, x.cap))
+```
+
+`drop!` の呼び出し側で ABI を選択する必要はありません。共通の
+生存期間管理ではロックとアトミックな破棄権の取得により明示的な破棄と
+GC ファイナライザを調停し、必要に応じてデストラクタを選択したり、
+破棄を遅延したりします。具体的な所有権型がデストラクタのシンボルと
+引数レイアウトを決め、ベクトルを遅延破棄するときには長さと容量も保持します。
+生存期間の処理を集約することで、特定の型だけ二重破棄対策を忘れる危険が
+減ります。ただし型階層だけで任意のポインタの有効性、ライブラリがまだ
+ロードされていること、Rust 値への並行アクセスの安全性までは保証できません。
+これらは別途、生存期間管理と FFI の処理で守る不変条件です。
+
+### [引数 ABI の分類と計画](@id Argument-ABI-classification-and-planning)
+
+`src/macros/julia_functions.jl` はマニフェスト引数の分類と、
+実際に ABI をまたぐ呼び出しの計画を分離します。
+
+```text
+AbstractArgABI
+├── _ByValueArgABI
+├── _PassthroughArgABI
+├── _StringArgABI
+├── _OptionStrArgABI
+├── _OptionScalarArgABI
+├── _SliceArgABI
+├── _CallbackArgABI
+├── _HandleArgABI
+├── _MissingHandleArgABI
+├── _UnresolvedBorrowArgABI
+└── _UnresolvedOptionalHandleArgABI
+```
+
+`_classify_arg_abi` は Rust 型、ABI の文字列とメタデータから具体的な spec
+（処理仕様を表す内部値）を作ります。`_string_arg_plan` は引数を順に分類し、
+`_plan_arg!(state::_ArgPlanState, spec, ...)` を呼びます。各 spec のメソッドは
+束縛、C ABI の呼び出し引数、GC から保護する値、コールバックの
+トランポリン、借用情報などを必要に応じて計画に追加します。
+たとえば `_SliceArgABI` は要素型、長さの型、可変・オプショナルの
+情報を持ち、ポインタと長さ、オプショナルならさらに有無のタグを
+渡す式を生成します。`_HandleArgABI` は構造体ハンドルの借用を計画し、
+未解決または欠落した借用メタデータは専用の拒否・診断処理に進みます。
+続いて `_emit_borrow_checks!` が引数間の検査（可変借用の重複や、
+異なるライブラリイメージ由来のハンドルなど）を生成します。
+個々の引数だけを見ても別の引数やレシーバとのエイリアスは検出できないため、
+この処理を共有するのが重要です。
+
+従来は計画処理が ABI 文字列を繰り返し検査し、`_uses_string_ffi` も別の
+ABI ホワイトリストを管理していました。現在は引数に関する判定を
+次のメソッドに委ねています。
+
+```julia
+_arg_needs_preserving_wrapper(::AbstractArgABI) = true
+_arg_needs_preserving_wrapper(::_ByValueArgABI) = false
+_arg_needs_preserving_wrapper(::_PassthroughArgABI) = false
+```
+
+Rust ライブラリをコンパイルせずに判断を確認できます。
+
+```julia
+using RustCall
+
+a = RustCall._classify_arg_abi("i32", "")
+b = RustCall._classify_arg_abi("&[f64]", "slice";
+                              slice_element = "f64", slice_length = "usize")
+typeof(a)                                   # RustCall._ByValueArgABI
+typeof(b)                                   # RustCall._SliceArgABI
+RustCall._arg_needs_preserving_wrapper(a)    # false
+RustCall._arg_needs_preserving_wrapper(b)    # true
+```
+
+新しい spec は、特別に除外しなければ GC 保護を伴うラッパー側に進みます。
+これは保守的なラッパー選択規則であり、新しい spec の実装やサポートが
+自動的に完成するという意味ではありません。計画処理は正しい変換、
+`GC.@preserve` の保護対象と検査を生成する必要があります。
+引数の計画・診断の左から右への順序も維持しています。なお passthrough
+への分類は未知の ABI の安全性を認定するものではありません。
+
+### [ラッパー生成の2つの軸](@id Two-axes-of-wrapper-generation)
+
+コード生成は出力先と戻り値の変換方法という独立した軸で変わります。
+`src/ffi/by_value.jl` では2つの型階層を定義しています。
+
+```text
+AbstractEmitTarget            AbstractReturnSpec
+├── InlineEmitTarget          ├── _PlainReturnSpec
+└── CrateEmitTarget           ├── _PreservingReturnSpec
+                              ├── _OwnedStringReturnSpec
+                              ├── _BorrowedStringReturnSpec
+                              ├── _OwnedVecReturnSpec
+                              ├── _ResultReturnSpec
+                              ├── _PyResultReturnSpec
+                              ├── _OptionReturnSpec
+                              ├── _BoxedStructReturnSpec
+                              └── _BoxedResultReturnSpec
+```
+
+さらに `src/crate_bindings/crate_wrappers_expr.jl` ではベクトルの
+フィールド書き込み用に `_VecWriteFieldSpec <: AbstractReturnSpec` が
+定義されています。これらは変換・フィールド生成方式の分類であり、
+Rust や Julia の利用者向けの型そのものではありません。一部は解放用
+シンボルなどのデータを持ち、出力先と spec の全組合せがサポートされる
+わけでもありません。
+
+従来は共通ヘルパー内で `inline::Bool` により出力先ごとの詳細を
+切り替え、戻り値の種別や FFI 契約の条件分岐でラッパーを選択していました。
+既存の入口は分類してメソッドに委譲するようになりました。
+`_emit_target` は真偽値を変換し、`_classify_function_return` は外側の
+ラッパー生成方式を、`_classify_contract_return` は保護付きラッパー内部や
+フィールドアクセスの契約に応じた変換方法を選びます。
+
+| 操作 | ディスパッチによる区別 |
+|------|------------------------|
+| `_emit_function_wrapper` | インライン／クレートと plain／preserving／`Result`／`Option`（クレートでは `PyResult` も） |
+| `_emit_preserving_call` | 同じ2種類の出力先と所有権付き文字列／借用文字列／一般の戻り値 |
+| `_construct_adopted_owner` | インラインの所有権ラッパーのコンストラクタにはライブラリ名が含まれるが、クレート側では不要 |
+| `_emit_crate_field_read` / `_emit_crate_field_write` | 戻り値／フィールドの spec に応じた変換 |
+
+たとえば Rust が所有する文字列の契約を分類し、出力先ごとの処理も確認できます。
+
+```julia
+using RustCall
+
+c = RustCall.ffi_return_contract("String"; abi = "string", owner = "greet")
+spec = RustCall._classify_contract_return(c)
+typeof(spec)       # RustCall._OwnedStringReturnSpec
+spec.free_symbol   # "greet_free_rust_string"
+
+scope = ["nested", "mod"]
+RustCall._emit_handle_scope(RustCall.InlineEmitTarget(), scope) # nothing
+RustCall._emit_handle_scope(RustCall.CrateEmitTarget(), scope)  # ["nested", "mod"]
+```
+
+`_emit_preserving_call` では所有権付き文字列の場合は `CRustString`
+による呼び出しと対応する解放処理が生成され、借用文字列の場合は
+`CRustStr` で受け取り Rust 側の割り当てを解放しません。
+インラインとクレートのメソッドは異なる方法で呼び出し先を取得しますが、
+所有権付きの値の解放関数ポインタは生成元と同じライブラリイメージから
+取得しなければならず、後から名前で検索することはできません。
+同様に `_adopt_owned_return` は null ポインタや所有権の引き継ぎ失敗時の
+処理を共有し、`_construct_adopted_owner` でコンストラクタの形を選びます。
+この分類によって生成されるバインディングの公開インターフェースや
+公開シグネチャを変更してはいません。
+
+### [メソッドとフィールドアクセス](@id Methods-and-field-accessors)
+
+メソッドにはレシーバというもう1つの独立した軸があります。
+
+```text
+AbstractMethodReceiver              AbstractInlineFieldSpec
+├── _ConstructorReceiver            ├── _InlinePlainField
+├── _StaticReceiver                 ├── _InlineOwnedStringField
+└── _InstanceReceiver               └── _InlineBorrowedStringField
+```
+
+`_classify_method_receiver` はコンストラクタ・静的・インスタンスメソッドを
+区別します。`_classify_method_return`（およびインライン用の分類関数）は
+ボックス化された `Self` や、成功値がボックス化された
+`Result<Self, E>` も含めた戻り値の spec を選びます。クレート側では
+`_emit_crate_method_definition` がレシーバに、
+`_emit_crate_method_body` が戻り値の spec に基づいてディスパッチします。
+`_method_payload_plan` と `_payload_decode_expr` は `Result` と
+`Option` を区別し、`_classify_payload_return` はその他のペイロード種別を
+拒否します。`src/ffi/structs.jl` のインラインメソッド生成と
+`_inline_method_payload_wrapper` も同じレシーバ・戻り値の分類を使い、
+インスタンスメソッドの本体に定数 true/false のレシーバ分岐を生成しません。
+
+従来のインラインフィールドアクセスでは、生成されるプロパティメソッドが
+タグ付きタプル（getter、種別、解放シンボル、Julia 型）を解釈していました。
+現在は `_inline_field_spec` が具体的な spec を構築し、
+`Base.getproperty` と `Base.setproperty!` は対象フィールドの操作を
+`_read_inline_field` と `_write_inline_field!` に委譲します。
+たとえば `_InlineOwnedStringField` の読み出しはレシーバを GC から
+保護して getter と解放シンボルを使い、`_InlinePlainField` では
+通常の呼び出し・型変換を選びます。アクセス可能性と生存期間の検査、
+パニック処理や GC 保護は依然として必要です。ディスパッチは処理経路を
+選ぶのであって、任意のフィールドへの読み書きを許可するものではありません。
+
+### [FFI 契約・ロード・状態管理](@id Contract-loading-and-state-decisions)
+
+同じ方針はラッパー生成の下位層や、それを取り巻く処理にも適用されています。
+
+| ソース | 型階層と責務 |
+|--------|--------------|
+| `src/ffi/ffi_contract.jl` | `AbstractFFIABIKind`（例：`_PtrLenABI`、`_PtrLenCapABI`）、`AbstractFFIDirection`（引数／戻り値）、`AbstractFFIStrictMode`（error／warn／none）：スロット、構造体レイアウト、所有権、解放、未対応戻り値の扱いを選択し、Symbol ベースの入口も維持。 |
+| `src/loading/policy_types.jl`、`loadpolicy.jl` | `AbstractPanicStrategy`、`AbstractArtifactRegistry`、`AbstractRegistrationMode`：`LoadPolicy` の Symbol を分類し、パニック設定と登録／置換処理を選択。既存のポリシーのフィールドは変更しない。 |
+| `src/loading/state_filter.jl` | `AbstractStateFilterWatch` と `_VectorFilterWatch`、`_DictFilterWatch`、`_SetFilterWatch`：`kind::Symbol` を検査する代わりに変更監視、例外時の復旧、フィルタで除外された要素の処理を選択。 |
+
+契約層で2引数の型による多重ディスパッチが実際に用いられる例が
+`_ffi_ownership_for` です。ポインタと長さを引数として渡す場合は Julia
+側の所有、戻り値の場合は借用となり、ポインタ・長さ・容量の戻り値は
+Rust 側の所有となります。
+
+```julia
+using RustCall
+
+RustCall._ffi_ownership_for(:ptr_len, :argument)     # :owned_by_julia
+RustCall._ffi_ownership_for(:ptr_len, :return)       # :borrowed
+RustCall._ffi_ownership_for(:ptr_len_cap, :return)   # :owned_by_rust
+```
+
+Symbol を取るメソッドが2軸を分類して型付きのメソッドに委譲します。
+これによりマニフェストの形式を変えずに所有権規則を明示できます。
+ロード時にはパニックの設定が不明なクレートについて
+`must_assume_unwind` が保守的に判断し、登録処理のディスパッチは
+前述のロックやライブラリイメージの生存期間に関する不変条件を維持します。
+
+### [保守とテスト](@id Maintaining-and-testing-the-dispatch-layer)
+
+利点は変更範囲の局所化です。新しい変換方式は複数の生成器に同じ条件分岐を
+追記するのではなく、分類箇所と関連メソッドを変更します。
+共通のデフォルト、具体型用メソッド、境界チェックは一体としてレビューする
+必要があります。多重ディスパッチは網羅的なパターンマッチや Rust の
+借用チェッカーではありません。メソッド不足、曖昧性、誤ったメタデータ、
+不正な `ccall` のシグネチャはエラーや未定義動作を招き得ます。
+
+ABI、戻り値、出力先の小さな非パラメトリックな spec を採用することで、
+マニフェスト内の文字列、シンボル、真偽値の組合せをすべて型パラメータに
+する設計を避けています。ディスパッチは型推論や特殊化を助けることが
+ありますが、特殊化の増加はコンパイル時間やコードサイズの増加にも
+つながります。このリファクタリングだけで高速化が実測されたとは
+いえません。状態監視の処理ではコンテナ値に対する `@nospecialize` も
+維持されています。生成時の判断と頻繁に実行される呼び出し経路は
+区別し、変更時には初回呼び出し遅延と定常時の性能の両方を測定してください。
+
+関連する回帰テストは `test/test_ownership.jl`、
+`test/test_arg_abi_dispatch.jl`、`test/test_emit_target_return_dispatch.jl`、
+`test/test_method_wrapper_dispatch.jl`、`test/test_ffi_contract_dispatch.jl`、
+`test/test_loading_dispatch.jl` です。`test/test_aqua.jl` でメソッドの曖昧性を
+検査し、JET.jl で型推論を確認し、関連する FFI・ファイナライザ・ホットリロード
+の統合テストも実行してください。生成バインディングの公開 API は
+written-bindings のサーフェスフィクスチャでも検査されるため、内部の
+生成処理を変えても公開バインディングを意図せず変更してはいけません。
+
 ## [変更箇所の案内](@id Where-to-look-when-changing-something)
 
 | 変更 | ファイル | 検証 |
