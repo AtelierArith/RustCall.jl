@@ -1211,26 +1211,27 @@ function _python_sysconfig_libdir(snapshot::BuildEnvSnapshot, exe::AbstractStrin
     end
 end
 
-"""
-    pyo3_link_rustflags(plan::PyO3LinkPlan) -> Vector{String}
+abstract type AbstractPyO3LinkMode end
+struct _PythonFreeLinkMode <: AbstractPyO3LinkMode end
+struct _LinkLibPythonMode <: AbstractPyO3LinkMode end
+struct _UnlinkableMode <: AbstractPyO3LinkMode end
 
-The link options a wrapper build carries for `plan`, in `rustc`'s spelling:
-nothing for `:python_free`, and `-L <dir>` plus an rpath link argument for
-`:link_libpython`. They are part of the wrapper's artifact identity and what
-`scan_report` shows; the build itself emits the same options from a generated
-`build.rs` (`_pyo3_wrapper_build_script`) rather than through `RUSTFLAGS`.
+function _pyo3_link_mode(mode::Symbol)::AbstractPyO3LinkMode
+    mode === :python_free && return _PythonFreeLinkMode()
+    mode === :link_libpython && return _LinkLibPythonMode()
+    mode === :unlinkable && return _UnlinkableMode()
+    throw(ArgumentError("invalid PyO3LinkPlan mode :$mode; expected :python_free, :link_libpython or :unlinkable"))
+end
 
-Raises `RustError` when the plan cannot be built: `:unlinkable`, or
-`:link_libpython` with no interpreter library directory. This is the point
-where Phase 2 fails loudly rather than producing a cdylib nothing can load;
-`pyo3_link_plan` itself never raises, so a caller can inspect and report a
-crate without committing to building it.
-"""
-function pyo3_link_rustflags(plan::PyO3LinkPlan)
-    plan.mode === :python_free && return String[]
-    if plan.mode === :unlinkable
-        throw(RustError("this crate cannot be wrapped: $(plan.reason)"))
-    end
+_pyo3_link_mode(plan::PyO3LinkPlan) = _pyo3_link_mode(plan.mode)
+
+_pyo3_link_rustflags(::_PythonFreeLinkMode, ::PyO3LinkPlan) = String[]
+
+function _pyo3_link_rustflags(::_UnlinkableMode, plan::PyO3LinkPlan)
+    throw(RustError("this crate cannot be wrapped: $(plan.reason)"))
+end
+
+function _pyo3_link_rustflags(::_LinkLibPythonMode, plan::PyO3LinkPlan)
     if isempty(plan.rpath)
         throw(RustError("""
         the wrapper cdylib will link libpython, but the interpreter's library directory
@@ -1253,3 +1254,20 @@ function pyo3_link_rustflags(plan::PyO3LinkPlan)
     return String["-L", "native=$(plan.rpath)",
                   "-C", "link-arg=-Wl,-rpath,$(plan.rpath)"]
 end
+
+"""
+    pyo3_link_rustflags(plan::PyO3LinkPlan) -> Vector{String}
+
+The link options a wrapper build carries for `plan`, in `rustc`'s spelling:
+nothing for `:python_free`, and `-L <dir>` plus an rpath link argument for
+`:link_libpython`. They are part of the wrapper's artifact identity and what
+`scan_report` shows; the build itself emits the same options from a generated
+`build.rs` (`_pyo3_wrapper_build_script`) rather than through `RUSTFLAGS`.
+
+Raises `RustError` when the plan cannot be built: `:unlinkable`, or
+`:link_libpython` with no interpreter library directory. This is the point
+where Phase 2 fails loudly rather than producing a cdylib nothing can load;
+`pyo3_link_plan` itself never raises, so a caller can inspect and report a
+crate without committing to building it.
+"""
+pyo3_link_rustflags(plan::PyO3LinkPlan) = _pyo3_link_rustflags(_pyo3_link_mode(plan), plan)

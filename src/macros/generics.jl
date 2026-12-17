@@ -2072,13 +2072,78 @@ An argument whose ABI this path cannot lower (`_MONOMORPHIZED_ARG_ABIS`) is
 refused with a `RustError` before anything is passed to Rust (#642): passing it
 as one converted slot handed the wrapper fewer arguments than it reads.
 """
+abstract type AbstractMonomorphizedArgKind end
+struct _MonoOptionStrArg <: AbstractMonomorphizedArgKind end
+struct _MonoStringArg <: AbstractMonomorphizedArgKind end
+struct _MonoPlainArg <: AbstractMonomorphizedArgKind end
+
+function _monomorphized_arg_kind(abi::AbstractString)::AbstractMonomorphizedArgKind
+    abi == "option_str" && return _MonoOptionStrArg()
+    _is_string_abi(abi) && return _MonoStringArg()
+    return _MonoPlainArg()
+end
+
+function _push_monomorphized_arg!(::_MonoOptionStrArg, strings::Vector{String},
+                                  call_args::Vector{Any}, info::FunctionInfo,
+                                  i::Int, arg)
+    # `Option<&str>` (#612, #642): the presence tag, then the bytes of
+    # a call-scoped buffer — empty for `nothing`, which the tag marks
+    # absent.
+    s = ffi_optional_string_argument(arg, i, info.name)
+    push!(strings, s)
+    push!(call_args, arg === nothing ? Int32(0) : Int32(1))
+    push!(call_args, pointer(s))
+    push!(call_args, sizeof(s) % Csize_t)
+    return nothing
+end
+
+function _push_monomorphized_arg!(::_MonoStringArg, strings::Vector{String},
+                                  call_args::Vector{Any}, info::FunctionInfo,
+                                  i::Int, arg)
+    # The same UTF-8 check the non-generic wrappers make (#246). A
+    # `FunctionInfo` records ABIs, not parameter names, so the message
+    # names the position; the specialization's exported symbol is the
+    # context. Without it a generic `#[julia] fn f<T>(s: &str, x: T)`
+    # was the one string path left where invalid bytes reached
+    # `String::from_utf8_lossy` and were silently replaced.
+    s = ffi_string_argument(arg, i, info.name)
+    push!(strings, s)
+    push!(call_args, pointer(s))
+    push!(call_args, sizeof(s) % Csize_t)
+    return nothing
+end
+
+function _push_monomorphized_arg!(::_MonoPlainArg, ::Vector{String},
+                                  call_args::Vector{Any}, info::FunctionInfo,
+                                  i::Int, arg)
+    push!(call_args, _monomorphized_arg(info, i, arg))
+    return nothing
+end
+
+function _generic_return_spec(string_return::Symbol)::AbstractReturnSpec
+    string_return === :none && return _PlainReturnSpec()
+    string_return === :owned && return _OwnedStringReturnSpec("")
+    string_return === :borrowed && return _BorrowedStringReturnSpec()
+    throw(ArgumentError("invalid generic string_return :$string_return; expected :none, :owned or :borrowed"))
+end
+
+_invoke_monomorphized_return(::_OwnedStringReturnSpec, info::FunctionInfo, call_args::Vector{Any}) =
+    _call_rust_owned_string_ptr(info.func_ptr, info.free_ptr, call_args...)
+
+_invoke_monomorphized_return(::_BorrowedStringReturnSpec, info::FunctionInfo, call_args::Vector{Any}) =
+    _call_rust_borrowed_string_ptr(info.func_ptr, call_args...)
+
+_invoke_monomorphized_return(::AbstractReturnSpec, info::FunctionInfo, call_args::Vector{Any}) =
+    call_rust_function(info.func_ptr, info.return_type, call_args...)
+
 function _call_monomorphized(info::FunctionInfo, args...)
     _check_monomorphized_arg_abis(info)
     # The channel was resolved when `info` was built, against the same handle
     # `func_ptr` came from — so it is the channel of the wrapper that is about
     # to run, whatever has happened to the library's *name* since (#244, #277).
     channel = info.channel
-    if info.string_return === :none && !any(_is_string_abi, info.arg_abis)
+    ret_spec = _generic_return_spec(info.string_return)
+    if ret_spec isa _PlainReturnSpec && !any(_is_string_abi, info.arg_abis)
         return guard_rust_panic_ptr(
             call_rust_function(info.func_ptr, info.return_type,
                                _monomorphized_call_args(info, args)...),
@@ -2092,41 +2157,13 @@ function _call_monomorphized(info::FunctionInfo, args...)
     strings = String[]
     call_args = Any[]
     for (i, (arg, abi)) in enumerate(zip(args, info.arg_abis))
-        if abi == "option_str"
-            # `Option<&str>` (#612, #642): the presence tag, then the bytes of
-            # a call-scoped buffer — empty for `nothing`, which the tag marks
-            # absent.
-            s = ffi_optional_string_argument(arg, i, info.name)
-            push!(strings, s)
-            push!(call_args, arg === nothing ? Int32(0) : Int32(1))
-            push!(call_args, pointer(s))
-            push!(call_args, sizeof(s) % Csize_t)
-        elseif _is_string_abi(abi)
-            # The same UTF-8 check the non-generic wrappers make (#246). A
-            # `FunctionInfo` records ABIs, not parameter names, so the message
-            # names the position; the specialization's exported symbol is the
-            # context. Without it a generic `#[julia] fn f<T>(s: &str, x: T)`
-            # was the one string path left where invalid bytes reached
-            # `String::from_utf8_lossy` and were silently replaced.
-            s = ffi_string_argument(arg, i, info.name)
-            push!(strings, s)
-            push!(call_args, pointer(s))
-            push!(call_args, sizeof(s) % Csize_t)
-        else
-            push!(call_args, _monomorphized_arg(info, i, arg))
-        end
+        _push_monomorphized_arg!(_monomorphized_arg_kind(abi), strings, call_args, info, i, arg)
     end
     # A specialization is a wrapper like any other, so its panic channel is
     # read after the call (#244). `info.name` is the exported symbol of the
     # instantiation, which is what the channel is named after.
     GC.@preserve strings begin
-        result = if info.string_return === :owned
-            _call_rust_owned_string_ptr(info.func_ptr, info.free_ptr, call_args...)
-        elseif info.string_return === :borrowed
-            _call_rust_borrowed_string_ptr(info.func_ptr, call_args...)
-        else
-            call_rust_function(info.func_ptr, info.return_type, call_args...)
-        end
+        result = _invoke_monomorphized_return(ret_spec, info, call_args)
         guard_rust_panic_ptr(result, channel, info.name)
     end
 end
