@@ -606,9 +606,9 @@ AbstractRustOwned{T}
 
 ```julia
 if x isa RustVec
-    # (ptr, len, cap) の構造体全体を渡す。
+    # Pass the complete (ptr, len, cap) aggregate.
 else
-    # ポインタを1つ渡す。
+    # Pass one pointer.
 end
 ```
 
