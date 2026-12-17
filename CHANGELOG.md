@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.10] - 2026-12-17
+
+### Changed
+- Reorganized `src/` into subsystem subdirectories (`ffi/`, `loading/`,
+  `artifacts/`, `build/`, `macros/`, `extractor/`, `crate_bindings/`, `pyo3/`)
+  and guarded the minimal exported surface (`@rust`, `@rust_str`, `@rust_crate`,
+  `@register_ffi_struct`)
+  ([#681](https://github.com/AtelierArith/RustCall.jl/pull/681)).
+- Refactored internal Julia dispatch across ownership types, argument ABI
+  planning, wrapper and field-accessor emission, FFI contract rules,
+  `LoadPolicy` / `StateFilterWatch`, PyO3 host / link-plan codegen, and generic
+  monomorphized calls to use small non-parametric type hierarchies and multiple
+  dispatch instead of repeated `Symbol` / `Bool` tag branching
+  ([#682](https://github.com/AtelierArith/RustCall.jl/issues/682),
+  [#684](https://github.com/AtelierArith/RustCall.jl/issues/684),
+  [#686](https://github.com/AtelierArith/RustCall.jl/issues/686),
+  [#688](https://github.com/AtelierArith/RustCall.jl/issues/688),
+  [#690](https://github.com/AtelierArith/RustCall.jl/issues/690),
+  [#692](https://github.com/AtelierArith/RustCall.jl/issues/692),
+  [#694](https://github.com/AtelierArith/RustCall.jl/issues/694)).
+- The manifest schema and written-bindings format remain at `0.10`, and the
+  published Rust crates remain at `0.7.4`.
+
+### Documentation
+- Documented the internal multiple-dispatch design in English and Japanese
+  ([#696](https://github.com/AtelierArith/RustCall.jl/pull/696)).
+
 ## [0.10.9] - 2026-12-13
 
 ### Added
@@ -3642,7 +3669,8 @@ rebuilt and a file written by `write_bindings_to_file` must be regenerated.
 - Integration tests for Rust helpers library
 - Documentation examples tests
 
-[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.9...HEAD
+[Unreleased]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.10...HEAD
+[0.10.10]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.9...v0.10.10
 [0.10.9]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.8...v0.10.9
 [0.10.8]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/atelierarith/RustCall.jl/compare/v0.10.6...v0.10.7
