@@ -541,6 +541,92 @@ end
 
 const _FFI_UNKNOWN_SLOTS = _state_view(:ffi_unknown_slots, Type[])
 
+# ============================================================================
+# Typed ABI-kind, direction, and strictness dispatch (#690)
+# ============================================================================
+
+abstract type AbstractFFIDirection end
+struct _ArgumentDirection <: AbstractFFIDirection end
+struct _ReturnDirection <: AbstractFFIDirection end
+
+_ffi_direction_symbol(::_ArgumentDirection) = :argument
+_ffi_direction_symbol(::_ReturnDirection) = :return
+
+function _ffi_direction(direction::Symbol)::AbstractFFIDirection
+    direction === :argument && return _ArgumentDirection()
+    direction === :return && return _ReturnDirection()
+    throw(ArgumentError("direction must be :argument or :return, got :$direction"))
+end
+
+abstract type AbstractFFIABIKind end
+struct _VoidABI <: AbstractFFIABIKind end
+struct _ByValueABI <: AbstractFFIABIKind end
+struct _PointerABI <: AbstractFFIABIKind end
+struct _PtrLenABI <: AbstractFFIABIKind end
+struct _PtrLenCapABI <: AbstractFFIABIKind end
+struct _CallbackABI <: AbstractFFIABIKind end
+struct _OptionScalarABI <: AbstractFFIABIKind end
+struct _OptionStrABI <: AbstractFFIABIKind end
+struct _UnknownABI <: AbstractFFIABIKind end
+
+_ffi_abi_symbol(::_VoidABI) = :void
+_ffi_abi_symbol(::_ByValueABI) = :by_value
+_ffi_abi_symbol(::_PointerABI) = :pointer
+_ffi_abi_symbol(::_PtrLenABI) = :ptr_len
+_ffi_abi_symbol(::_PtrLenCapABI) = :ptr_len_cap
+_ffi_abi_symbol(::_CallbackABI) = :callback
+_ffi_abi_symbol(::_OptionScalarABI) = :option_scalar
+_ffi_abi_symbol(::_OptionStrABI) = :option_str
+_ffi_abi_symbol(::_UnknownABI) = :unknown
+
+function _ffi_abi_kind(abi::Symbol)::AbstractFFIABIKind
+    abi === :void && return _VoidABI()
+    abi === :by_value && return _ByValueABI()
+    abi === :pointer && return _PointerABI()
+    abi === :ptr_len && return _PtrLenABI()
+    abi === :ptr_len_cap && return _PtrLenCapABI()
+    abi === :callback && return _CallbackABI()
+    abi === :option_scalar && return _OptionScalarABI()
+    abi === :option_str && return _OptionStrABI()
+    return _UnknownABI()
+end
+
+_ffi_is_single_slot_return(::Union{_VoidABI, _ByValueABI, _PointerABI}) = true
+_ffi_is_single_slot_return(::AbstractFFIABIKind) = false
+
+abstract type AbstractFFIStrictMode end
+struct _StrictErrorMode <: AbstractFFIStrictMode end
+struct _StrictWarnMode <: AbstractFFIStrictMode end
+struct _StrictNoneMode <: AbstractFFIStrictMode end
+
+function _ffi_strict_mode(strict::Symbol)::AbstractFFIStrictMode
+    strict === :error && return _StrictErrorMode()
+    strict === :warn && return _StrictWarnMode()
+    strict === :none && return _StrictNoneMode()
+    throw(ArgumentError("FFI_STRICT must be :error, :warn or :none, got :$strict"))
+end
+
+_ffi_manifest_string_abi(::_ReturnDirection) = _PtrLenCapABI()
+_ffi_manifest_string_abi(::_ArgumentDirection) = _PtrLenABI()
+
+_ffi_manifest_option_str_abi(::_ArgumentDirection) = _OptionStrABI()
+_ffi_manifest_option_str_abi(::_ReturnDirection) =
+    throw(ArgumentError("an optional string is supported in argument position only (#612)"))
+
+_ffi_manifest_callback_abi(::_ArgumentDirection) = _CallbackABI()
+_ffi_manifest_callback_abi(::_ReturnDirection) =
+    throw(ArgumentError("a callback (C-ABI function pointer) is supported in argument position only (#296)"))
+
+function _ffi_manifest_abi_kind(abi::AbstractString, dir::AbstractFFIDirection)
+    column = strip(abi)
+    isempty(column) && return nothing
+    column == "string" && return _ffi_manifest_string_abi(dir)
+    column == "str" && return _PtrLenABI()
+    column == "option_str" && return _ffi_manifest_option_str_abi(dir)
+    column == "callback" && return _ffi_manifest_callback_abi(dir)
+    throw(ArgumentError("unknown manifest abi column \"$column\"; expected \"\", \"string\", \"str\", \"option_str\" or \"callback\""))
+end
+
 """
     ffi_manifest_abi_kind(abi::AbstractString) -> Union{Symbol, Nothing}
 
@@ -563,26 +649,12 @@ An unrecognised column value is an error rather than a fallback, and so is
 *back* to Julia has no owner for it (#296).
 """
 function ffi_manifest_abi_kind(abi::AbstractString, direction::Symbol)
-    _ffi_check_direction(direction)
-    column = strip(abi)
-    isempty(column) && return nothing
-    if column == "string"
-        return direction === :return ? :ptr_len_cap : :ptr_len
-    elseif column == "str"
-        return :ptr_len
-    elseif column == "option_str"
-        direction === :argument && return :option_str
-        throw(ArgumentError("an optional string is supported in argument position only (#612)"))
-    elseif column == "callback"
-        direction === :argument && return :callback
-        throw(ArgumentError("a callback (C-ABI function pointer) is supported in argument position only (#296)"))
-    end
-    throw(ArgumentError("unknown manifest abi column \"$column\"; expected \"\", \"string\", \"str\", \"option_str\" or \"callback\""))
+    kind = _ffi_manifest_abi_kind(abi, _ffi_direction(direction))
+    return kind === nothing ? nothing : _ffi_abi_symbol(kind)
 end
 
 function _ffi_check_direction(direction::Symbol)
-    direction === :argument || direction === :return ||
-        throw(ArgumentError("direction must be :argument or :return, got :$direction"))
+    _ffi_direction(direction)
     return direction
 end
 
@@ -597,17 +669,18 @@ it describes the value, not the calling convention. For how those words reach a
 Scalar and pointer kinds depend on the concrete type and have no fixed layout
 here.
 """
+ffi_slots(::_PtrLenABI) = Type[Ptr{UInt8}, Csize_t]
+ffi_slots(::_PtrLenCapABI) = Type[Ptr{UInt8}, Csize_t, Csize_t]
+ffi_slots(::_CallbackABI) = Type[Ptr{Cvoid}]
+ffi_slots(::_VoidABI) = Type[]
+ffi_slots(abi::AbstractFFIABIKind) =
+    throw(ArgumentError("ffi_slots is only defined for :void, :ptr_len and :ptr_len_cap, got :$(_ffi_abi_symbol(abi))"))
+
 function ffi_slots(abi::Symbol)
-    if abi === :ptr_len
-        return Type[Ptr{UInt8}, Csize_t]
-    elseif abi === :ptr_len_cap
-        return Type[Ptr{UInt8}, Csize_t, Csize_t]
-    elseif abi === :callback
-        return Type[Ptr{Cvoid}]
-    elseif abi === :void
-        return Type[]
-    end
-    throw(ArgumentError("ffi_slots is only defined for :void, :ptr_len and :ptr_len_cap, got :$abi"))
+    kind = _ffi_abi_kind(abi)
+    kind isa _UnknownABI &&
+        throw(ArgumentError("ffi_slots is only defined for :void, :ptr_len and :ptr_len_cap, got :$abi"))
+    return ffi_slots(kind)
 end
 
 """
@@ -622,11 +695,10 @@ These mirror the `<fn>_RustCallBorrowedString { ptr, len }` and
 (`rustcall_julia_core::codegen`) and that `_call_rust_owned_string`
 / `_call_rust_borrowed_string` already receive (`src/ffi/structs.jl`).
 """
-function ffi_aggregate_type(abi::Symbol)
-    abi === :ptr_len && return CRustStr
-    abi === :ptr_len_cap && return CRustString
-    return nothing
-end
+ffi_aggregate_type(::_PtrLenABI) = CRustStr
+ffi_aggregate_type(::_PtrLenCapABI) = CRustString
+ffi_aggregate_type(::AbstractFFIABIKind) = nothing
+ffi_aggregate_type(abi::Symbol) = ffi_aggregate_type(_ffi_abi_kind(abi))
 
 """
     ffi_free_symbol(owner::AbstractString) -> String
@@ -880,13 +952,27 @@ function ffi_return_ccall_type(rust_type::AbstractString; abi::AbstractString = 
     return only(c.ccall_types)
 end
 
+_ffi_override_surface(::_CallbackABI, ::_ArgumentDirection) = Function
+_ffi_override_surface(::AbstractFFIABIKind, ::_ArgumentDirection) = String
+_ffi_override_surface(::_PtrLenCapABI, ::_ReturnDirection) = RustString
+_ffi_override_surface(::AbstractFFIABIKind, ::_ReturnDirection) = RustStr
+
+_ffi_entry_surface(::Union{_PtrLenABI, _PtrLenCapABI}, ::_ArgumentDirection, ::FFIType) = String
+_ffi_entry_surface(::AbstractFFIABIKind, ::_ArgumentDirection, entry::FFIType) = entry.surface_type
+_ffi_entry_surface(::AbstractFFIABIKind, ::_ReturnDirection, entry::FFIType) = entry.surface_type
+
+_ffi_entry_ownership(::Union{_VoidABI, _ByValueABI, _PointerABI}, ::AbstractFFIABIKind,
+                     ::AbstractFFIDirection, entry::FFIType) = entry.ownership
+_ffi_entry_ownership(::AbstractFFIABIKind, kind::AbstractFFIABIKind,
+                     dir::AbstractFFIDirection, ::FFIType) = _ffi_ownership_for(kind, dir)
+
 function _ffi_contract(rust_type::AbstractString, direction::Symbol, abi::AbstractString,
                        owner::Union{Nothing, AbstractString},
                        stated_ownership::Union{Nothing, Symbol},
                        stated_free_symbol::Union{Nothing, AbstractString})
-    _ffi_check_direction(direction)
+    dir = _ffi_direction(direction)
     key = ffi_normalize_spelling(rust_type)
-    override = ffi_manifest_abi_kind(abi, direction)
+    override = _ffi_manifest_abi_kind(abi, dir)
     entry = ffi_lookup(key)
     stated = (stated_ownership,
               stated_free_symbol === nothing ? nothing : String(stated_free_symbol))
@@ -895,29 +981,21 @@ function _ffi_contract(rust_type::AbstractString, direction::Symbol, abi::Abstra
         override === nothing && return _ffi_unknown_contract(key, direction)
         # The manifest named the ABI even though the spelling is unknown to the
         # table: the manifest wins, which is the whole point of #270.
-        ownership = _ffi_ownership_for(override, direction)
-        surface = direction === :argument ? (override === :callback ? Function : String) :
-            (override === :ptr_len_cap ? RustString : RustStr)
-        return _ffi_positional(key, direction, override, surface, ownership, owner,
+        ownership = _ffi_ownership_for(override, dir)
+        surface = _ffi_override_surface(override, dir)
+        return _ffi_positional(key, dir, override, surface, ownership, owner,
                                nothing, stated...)
     end
 
-    kind = override === nothing ? _ffi_directional_abi(entry, direction) : override
+    kind = override === nothing ? _ffi_directional_abi(entry, dir) : override
     # No manifest column and a spelling whose ABI it does not determine (the
     # string rows): fail closed instead of describing a lowering the wrapper may
     # never have performed.
-    kind === :unknown && return _ffi_unknown_contract(key, direction)
+    kind isa _UnknownABI && return _ffi_unknown_contract(key, direction)
 
-    ownership = if entry.abi === :by_value || entry.abi === :void || entry.abi === :pointer
-        # Scalars own nothing; for a raw pointer the contract cannot know who
-        # owns the pointee, so it stays `:unknown` until a consumer states it.
-        entry.ownership
-    else
-        _ffi_ownership_for(kind, direction)
-    end
-    surface = direction === :argument && (kind === :ptr_len || kind === :ptr_len_cap) ?
-        String : entry.surface_type
-    return _ffi_positional(key, direction, kind, surface, ownership, owner,
+    ownership = _ffi_entry_ownership(_ffi_abi_kind(entry.abi), kind, dir, entry)
+    surface = _ffi_entry_surface(kind, dir, entry)
+    return _ffi_positional(key, dir, kind, surface, ownership, owner,
                            entry.ccall_type, stated...)
 end
 
@@ -936,27 +1014,36 @@ is the shape of #246 and #249, and is refused rather than recorded.
 """
 const FFI_OWNERSHIP_NEEDS_FREE = (:owned_by_rust, :transferred_to_julia)
 
+_ffi_positional_layout(kind::Union{_PtrLenABI, _PtrLenCapABI}) = ffi_slots(kind)
+_ffi_positional_layout(::AbstractFFIABIKind) = Type[]
+
+_ffi_positional_aggregate(kind::AbstractFFIABIKind, ::_ReturnDirection) = ffi_aggregate_type(kind)
+_ffi_positional_aggregate(::AbstractFFIABIKind, ::_ArgumentDirection) = nothing
+
+_ffi_positional_slots(::_VoidABI, ::Nothing, ::Union{Nothing, Type}, ::Vector{Type}) = Type[]
+_ffi_positional_slots(::Union{_ByValueABI, _PointerABI}, ::Nothing,
+                      scalar_type::Union{Nothing, Type}, ::Vector{Type}) =
+    Type[scalar_type === nothing ? Ptr{Cvoid} : scalar_type]
+_ffi_positional_slots(::_CallbackABI, ::Nothing, ::Union{Nothing, Type}, ::Vector{Type}) =
+    Type[Ptr{Cvoid}]
+_ffi_positional_slots(::AbstractFFIABIKind, aggregate::Type,
+                      ::Union{Nothing, Type}, ::Vector{Type}) = Type[aggregate]
+_ffi_positional_slots(::AbstractFFIABIKind, ::Nothing,
+                      ::Union{Nothing, Type}, layout::Vector{Type}) = copy(layout)
+
+_ffi_derived_free_symbol(::_PtrLenCapABI, ::_ReturnDirection, owner::AbstractString) =
+    ffi_free_symbol(owner)
+_ffi_derived_free_symbol(::AbstractFFIABIKind, ::AbstractFFIDirection, ::Any) = nothing
+
 # Turn an ABI kind into the ccall slots / aggregate / layout for one position.
-function _ffi_positional(key, direction, kind, surface, ownership, owner,
+function _ffi_positional(key, dir::AbstractFFIDirection, kind::AbstractFFIABIKind,
+                         surface, ownership, owner,
                          scalar_type::Union{Nothing, Type} = nothing,
                          stated_ownership::Union{Nothing, Symbol} = nothing,
                          stated_free_symbol::Union{Nothing, String} = nothing)
-    layout = kind === :ptr_len || kind === :ptr_len_cap ? ffi_slots(kind) : Type[]
-    aggregate = direction === :return ? ffi_aggregate_type(kind) : nothing
-    slots = if kind === :void
-        Type[]
-    elseif kind === :by_value || kind === :pointer
-        Type[scalar_type === nothing ? Ptr{Cvoid} : scalar_type]
-    elseif kind === :callback
-        # The function pointer itself, one word; what it points at is built
-        # by the wrapper from `Arg.callback_args` / `callback_return`.
-        Type[Ptr{Cvoid}]
-    elseif aggregate !== nothing
-        # One return type, not N words: `ccall` has a single return slot.
-        Type[aggregate]
-    else
-        copy(layout)
-    end
+    layout = _ffi_positional_layout(kind)
+    aggregate = _ffi_positional_aggregate(kind, dir)
+    slots = _ffi_positional_slots(kind, aggregate, scalar_type, layout)
     # A stated ownership wins over the derived one: the consumer has metadata
     # the spelling does not carry (a constructor's `Box::into_raw`, say).
     final_ownership = stated_ownership === nothing ? ownership : stated_ownership
@@ -966,8 +1053,7 @@ function _ffi_positional(key, direction, kind, surface, ownership, owner,
     # may stand in for `free_symbol` only where that convention applies: the
     # lowered owned-string return. Every other owned value must name its own
     # symbol explicitly.
-    derived_free = owner !== nothing && kind === :ptr_len_cap && direction === :return ?
-        ffi_free_symbol(owner) : nothing
+    derived_free = _ffi_derived_free_symbol(kind, dir, owner)
     free_symbol = stated_free_symbol === nothing ? derived_free : stated_free_symbol
 
     if final_ownership in FFI_OWNERSHIP_NEEDS_FREE && free_symbol === nothing
@@ -979,37 +1065,49 @@ function _ffi_positional(key, direction, kind, surface, ownership, owner,
         else
             throw(ArgumentError(
                 "ownership :$stated_ownership for $key requires an explicit free_symbol" *
-                (kind === :ptr_len_cap ? " (or an owner, for the string convention)" : "") *
+                (kind isa _PtrLenCapABI ? " (or an owner, for the string convention)" : "") *
                 ": an owned value with no way to release it cannot be recorded"))
         end
     end
 
-    return FFIContract(key, direction, kind, slots, aggregate, layout, surface,
+    return FFIContract(key, _ffi_direction_symbol(dir), _ffi_abi_symbol(kind),
+                       slots, aggregate, layout, surface,
                        final_ownership, free_symbol, true)
+end
+
+function _ffi_positional(key, direction::Symbol, kind::Symbol, surface, ownership, owner,
+                         scalar_type::Union{Nothing, Type} = nothing,
+                         stated_ownership::Union{Nothing, Symbol} = nothing,
+                         stated_free_symbol::Union{Nothing, String} = nothing)
+    return _ffi_positional(key, _ffi_direction(direction), _ffi_abi_kind(kind),
+                           surface, ownership, owner, scalar_type,
+                           stated_ownership, stated_free_symbol)
 end
 
 # When the manifest says `"string"` for an argument, the wrapper takes the words
 # as `(ptr, len)` — `ffi_manifest_abi_kind` already resolves that. This only
 # handles the (now unreachable for strings) case of a table row whose own ABI is
 # `:ptr_len_cap`, kept so future owned-aggregate rows behave consistently.
-function _ffi_directional_abi(entry::FFIType, direction::Symbol)
-    if direction === :argument && entry.abi === :ptr_len_cap
-        return :ptr_len
-    end
-    return entry.abi
-end
+_ffi_directional_abi(::_PtrLenCapABI, ::_ArgumentDirection) = _PtrLenABI()
+_ffi_directional_abi(kind::AbstractFFIABIKind, ::AbstractFFIDirection) = kind
+_ffi_directional_abi(entry::FFIType, dir::AbstractFFIDirection) =
+    _ffi_directional_abi(_ffi_abi_kind(entry.abi), dir)
+_ffi_directional_abi(entry::FFIType, direction::Symbol) =
+    _ffi_abi_symbol(_ffi_directional_abi(entry, _ffi_direction(direction)))
 
-function _ffi_ownership_for(kind::Symbol, direction::Symbol)
-    kind === :void && return :none
-    kind === :by_value && return :none
-    direction === :argument && return :owned_by_julia
-    kind === :ptr_len_cap && return :owned_by_rust
-    # A lowered `&str` return: a view into memory Rust keeps, valid only for as
-    # long as the callee guarantees. This is the one place `:borrowed` is
-    # derived — a raw pointer never is.
-    kind === :ptr_len && return :borrowed
-    return :unknown
-end
+_ffi_ownership_for(::_VoidABI, ::_ArgumentDirection) = :none
+_ffi_ownership_for(::_VoidABI, ::_ReturnDirection) = :none
+_ffi_ownership_for(::_ByValueABI, ::_ArgumentDirection) = :none
+_ffi_ownership_for(::_ByValueABI, ::_ReturnDirection) = :none
+_ffi_ownership_for(::_PtrLenCapABI, ::_ReturnDirection) = :owned_by_rust
+# A lowered `&str` return: a view into memory Rust keeps, valid only for as
+# long as the callee guarantees. This is the one place `:borrowed` is
+# derived — a raw pointer never is.
+_ffi_ownership_for(::_PtrLenABI, ::_ReturnDirection) = :borrowed
+_ffi_ownership_for(::AbstractFFIABIKind, ::_ArgumentDirection) = :owned_by_julia
+_ffi_ownership_for(::AbstractFFIABIKind, ::_ReturnDirection) = :unknown
+_ffi_ownership_for(kind::Symbol, direction::Symbol) =
+    _ffi_ownership_for(_ffi_abi_kind(kind), _ffi_direction(direction))
 
 """
     ffi_callback_plan(callback_args, callback_return, ctx) -> NamedTuple
@@ -1161,7 +1259,7 @@ function ffi_return_symbol_or_throw(rust_type::AbstractString, abi::AbstractStri
                                     ctx::AbstractString; strict::Symbol = _ffi_strict(),
                                     position::AbstractString = "return")
     c = ffi_return_contract(rust_type; abi = abi)
-    if c.known && (c.abi === :void || c.abi === :by_value || c.abi === :pointer)
+    if c.known && _ffi_is_single_slot_return(_ffi_abi_kind(c.abi))
         # A decided position of the report (#454): `position` says which one
         # of the item this is — the plain return unless the caller says a
         # payload or a field.
@@ -1196,7 +1294,7 @@ function ffi_return_slot_symbol_or_throw(rust_type::AbstractString, abi::Abstrac
                                          ctx::AbstractString; strict::Symbol = _ffi_strict(),
                                          position::AbstractString = "return")
     c = ffi_return_contract(rust_type; abi = abi)
-    if c.known && (c.abi === :void || c.abi === :by_value || c.abi === :pointer)
+    if c.known && _ffi_is_single_slot_return(_ffi_abi_kind(c.abi))
         _boundary_examined!(position, rust_type, abi, nothing)
         c.abi === :void && return :Cvoid
         return _ffi_slot_expr(rust_type, c)
@@ -1266,7 +1364,7 @@ function ffi_return_type_or_throw(rust_type::AbstractString, abi::AbstractString
                                   ctx::AbstractString; strict::Symbol = _ffi_strict(),
                                   position::AbstractString = "return")
     c = ffi_return_contract(rust_type; abi = abi)
-    if c.known && (c.abi === :void || c.abi === :by_value || c.abi === :pointer)
+    if c.known && _ffi_is_single_slot_return(_ffi_abi_kind(c.abi))
         _boundary_examined!(position, rust_type, abi, nothing)
         c.abi === :void && return Cvoid
         # The surface type; see [`ffi_return_symbol_or_throw`](@ref).
@@ -1336,39 +1434,30 @@ function _ffi_slot_expr(rust_type::AbstractString, c::FFIContract)
     return something(ffi_julia_symbol(rust_type), ffi_type_expr(slot))
 end
 
-function _ffi_unsupported_return(rust_type, abi, ctx, strict::Symbol, fallback;
-                                 position::AbstractString = "return")
-    strict in (:error, :warn, :none) || throw(ArgumentError(
-        "FFI_STRICT must be :error, :warn or :none, got :$strict"))
-    if _boundary_collecting()
-        # Collecting mode (#454): the refusal is a finding — the contract's
-        # own description of the position; the remedy is the report — and
-        # generation continues with the fallback whatever `strict` says, so
-        # the item's remaining positions are still examined.
-        _boundary_examined!(position, rust_type, abi,
-                            ffi_describe(rust_type; direction = :return, abi = abi))
-        return fallback
-    end
-    strict === :none && return fallback
-    # The probe decides as the emission does, and leaves the warning to it.
-    strict === :warn && _EMISSION_PROBING[] && return fallback
+_handle_unsupported_return(::_StrictNoneMode, rust_type, abi, ctx, fallback) = fallback
+
+function _handle_unsupported_return(::_StrictErrorMode, rust_type, abi, ctx, fallback)
     detail = ffi_describe(rust_type; direction = :return, abi = abi)
-    if strict === :error
-        throw(RustError(
-            "the FFI contract cannot describe the return type of `$ctx`: $detail. " *
-            "For an `@rust` call, add a `::T` return annotation; for a crate " *
-            "binding, change the Rust signature to a supported type. Setting " *
-            "`RustCall.FFI_STRICT[] = :warn` falls back to `Any` (see " *
-            "https://github.com/AtelierArith/RustCall.jl/issues/276). " *
-            "For a `#[julia]` function that returns an owned `#[julia]` struct, " *
-            "annotate the Rust item with `#[rustcall_owned_return(Type)]`."))
-    end
+    throw(RustError(
+        "the FFI contract cannot describe the return type of `$ctx`: $detail. " *
+        "For an `@rust` call, add a `::T` return annotation; for a crate " *
+        "binding, change the Rust signature to a supported type. Setting " *
+        "`RustCall.FFI_STRICT[] = :warn` falls back to `Any` (see " *
+        "https://github.com/AtelierArith/RustCall.jl/issues/276). " *
+        "For a `#[julia]` function that returns an owned `#[julia]` struct, " *
+        "annotate the Rust item with `#[rustcall_owned_return(Type)]`."))
+end
+
+function _handle_unsupported_return(::_StrictWarnMode, rust_type, abi, ctx, fallback)
+    # The probe decides as the emission does, and leaves the warning to it.
+    _EMISSION_PROBING[] && return fallback
+    detail = ffi_describe(rust_type; direction = :return, abi = abi)
     # Test and insert atomically: reading the set outside the lock let two
     # threads both see the context as new and warn twice — and raced with the
     # insert itself.
     key = String(ctx)
     first_time = lock(REGISTRY_LOCK) do
-        key in _FFI_WARNED_CONTEXTS && return false
+        (key in _FFI_WARNED_CONTEXTS)::Bool && return false
         push!(_FFI_WARNED_CONTEXTS, key)
         return true
     end
@@ -1378,6 +1467,21 @@ function _ffi_unsupported_return(rust_type, abi, ctx, strict::Symbol, fallback;
                Set `RustCall.FFI_STRICT[] = :error` to make this fail instead." detail
     end
     return fallback
+end
+
+function _ffi_unsupported_return(rust_type, abi, ctx, strict::Symbol, fallback;
+                                 position::AbstractString = "return")
+    mode = _ffi_strict_mode(strict)
+    if _boundary_collecting()
+        # Collecting mode (#454): the refusal is a finding — the contract's
+        # own description of the position; the remedy is the report — and
+        # generation continues with the fallback whatever `strict` says, so
+        # the item's remaining positions are still examined.
+        _boundary_examined!(position, rust_type, abi,
+                            ffi_describe(rust_type; direction = :return, abi = abi))
+        return fallback
+    end
+    return _handle_unsupported_return(mode, rust_type, abi, ctx, fallback)
 end
 
 """
