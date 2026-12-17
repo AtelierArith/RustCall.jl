@@ -914,6 +914,301 @@ with `helper_library_policy()`, and `src/ffi/memory.jl` selects the symbol for
 a given `T`. If the library is missing, the package still loads and only these
 types are unavailable.
 
+## Multiple dispatch in the internal design
+
+The Julia implementation uses types to represent decisions that used to be
+spread across `if` / `elseif` chains, string ABI tags, Boolean flags and
+positional tuples. The pattern is **classify at the boundary, then dispatch
+on the classified representation**. The manifest, `FFIContract` and
+`LoadPolicy` still expose their existing representations; the internal
+types express how to process them.
+
+This is distinct from dispatch on a user's Julia argument types at a
+`@rust` call site. Much of the following dispatch happens while constructing
+wrapper expressions, not on every invocation of the generated Rust function.
+The internal types and underscore-prefixed methods are implementation
+details, not an extension API or a promise of a particular generated ABI.
+
+### Ownership and destruction
+
+In `src/ffi/types.jl`, the hierarchy describes which operations are common
+to the helper-backed owning wrappers:
+
+```text
+AbstractRustOwned{T}
+├── AbstractRustSmartPtr{T}
+│   ├── RustBox{T}
+│   └── AbstractRustRefCounted{T}
+│       ├── RustRc{T}
+│       └── RustArc{T}
+└── RustVec{T}
+```
+
+`RustPtr` and `RustRef` are not members of this ownership hierarchy.
+`Base.cconvert`, `Base.unsafe_convert`, `is_valid` and `is_dropped`
+share methods on `AbstractRustOwned`. In `src/ffi/memory.jl`, `drop!`
+shares the lifecycle across all four owning wrappers; `_create_smart_ptr`
+applies to the smart pointers, and `clone` to reference-counted wrappers
+only. The existing `create_rust_*` / `drop_rust_*` entry points delegate
+to the common machinery as appropriate.
+
+For example, a destructor call cannot use the same C ABI for a vector and
+a single-pointer owner. A conditional version of this decision would look
+like the following (schematic, not a verbatim copy of the earlier source):
+
+```julia
+if x isa RustVec
+    # Pass the complete (ptr, len, cap) aggregate.
+else
+    # Pass one pointer.
+end
+```
+
+The current implementation expresses the distinction in two methods
+(from `src/ffi/memory.jl`):
+
+```julia
+_ccall_ownership_drop(x::AbstractRustSmartPtr, fn_ptr::Ptr{Cvoid}) =
+    ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), x.ptr)
+
+_ccall_ownership_drop(x::RustVec, fn_ptr::Ptr{Cvoid}) =
+    ccall(fn_ptr, Cvoid, (CRustVec,), CRustVec(x.ptr, x.len, x.cap))
+```
+
+The caller of `drop!` does not choose the ABI. Its common lifecycle code
+coordinates explicit drops with the GC finalizer using a lock and an atomic
+claim, and selects or defers the destructor as appropriate. The concrete
+owner determines the destructor symbol and argument layout; a vector's
+deferred drop also retains its length and capacity. Centralizing the
+lifecycle reduces the risk of one owner missing a double-drop guard.
+The hierarchy alone does not establish that an arbitrary pointer is valid,
+that a library is still mapped or that concurrent access to a Rust value is
+safe. Those invariants still belong to the lifetime and FFI machinery.
+
+### Argument ABI classification and planning
+
+`src/macros/julia_functions.jl` separates the classification of a manifest
+argument from the construction of its call plan:
+
+```text
+AbstractArgABI
+├── _ByValueArgABI
+├── _PassthroughArgABI
+├── _StringArgABI
+├── _OptionStrArgABI
+├── _OptionScalarArgABI
+├── _SliceArgABI
+├── _CallbackArgABI
+├── _HandleArgABI
+├── _MissingHandleArgABI
+├── _UnresolvedBorrowArgABI
+└── _UnresolvedOptionalHandleArgABI
+```
+
+`_classify_arg_abi` maps the Rust type, ABI spelling and metadata to a
+concrete spec. `_string_arg_plan` classifies each argument in order and
+calls `_plan_arg!(state::_ArgPlanState, spec, ...)`; methods for the
+concrete specs add bindings, C-ABI call arguments, values to preserve,
+callback trampolines and borrow information as needed. For example,
+`_SliceArgABI` carries the element/length metadata and mutable/optional
+flags. Its planner emits a pointer and length, with an additional presence
+tag for an optional slice. `_HandleArgABI` plans struct-handle borrows;
+unresolved or missing handle metadata has its own refusal/diagnostic path.
+`_emit_borrow_checks!` then emits the cross-argument checks (including
+overlapping mutable borrows and incompatible library images). Keeping this
+step shared is important: examining an argument in isolation cannot detect
+aliasing with another argument or the receiver.
+
+Previously the planner selected operations by repeatedly testing ABI
+strings, and `_uses_string_ffi` maintained a separate ABI whitelist.
+Now its argument decision uses these dispatch methods:
+
+```julia
+_arg_needs_preserving_wrapper(::AbstractArgABI) = true
+_arg_needs_preserving_wrapper(::_ByValueArgABI) = false
+_arg_needs_preserving_wrapper(::_PassthroughArgABI) = false
+```
+
+One can inspect the decision without compiling a Rust library:
+
+```julia
+using RustCall
+
+a = RustCall._classify_arg_abi("i32", "")
+b = RustCall._classify_arg_abi("&[f64]", "slice";
+                              slice_element = "f64", slice_length = "usize")
+typeof(a)                                   # RustCall._ByValueArgABI
+typeof(b)                                   # RustCall._SliceArgABI
+RustCall._arg_needs_preserving_wrapper(a)    # false
+RustCall._arg_needs_preserving_wrapper(b)    # true
+```
+
+A newly introduced spec defaults to the preserving path rather than
+silently omitting preservation. This is a conservative wrapper-selection
+rule, not a guarantee that a new spec is fully implemented or supported.
+The planner must still emit the correct conversions, `GC.@preserve`
+roots and checks. The left-to-right planning and diagnostic order is
+preserved; passthrough classification is not certification of an unknown
+ABI.
+
+### Two axes of wrapper generation
+
+The emitters vary independently by destination and by return lowering.
+`src/ffi/by_value.jl` defines two hierarchies:
+
+```text
+AbstractEmitTarget            AbstractReturnSpec
+├── InlineEmitTarget          ├── _PlainReturnSpec
+└── CrateEmitTarget           ├── _PreservingReturnSpec
+                              ├── _OwnedStringReturnSpec
+                              ├── _BorrowedStringReturnSpec
+                              ├── _OwnedVecReturnSpec
+                              ├── _ResultReturnSpec
+                              ├── _PyResultReturnSpec
+                              ├── _OptionReturnSpec
+                              ├── _BoxedStructReturnSpec
+                              └── _BoxedResultReturnSpec
+```
+
+`src/crate_bindings/crate_wrappers_expr.jl` additionally defines
+`_VecWriteFieldSpec <: AbstractReturnSpec` for vector field writes.
+These specs describe lowering/field-emission cases, not Rust or Julia
+surface types. Some carry data (for example, a release symbol), and not
+every combination of target and spec is a supported operation.
+
+Previously an `inline::Bool` selected target-specific details in shared
+helpers, and return-kind/contract branches selected the wrapper. The
+compatibility entry points now classify and delegate: `_emit_target`
+maps the Boolean; `_classify_function_return` chooses the outer wrapper
+family; `_classify_contract_return` chooses the contract-specific lowering
+inside preserving wrappers and field accessors.
+
+| Operation | Dispatch distinction |
+|-----------|----------------------|
+| `_emit_function_wrapper` | `InlineEmitTarget` vs `CrateEmitTarget`, and plain/preserving/`Result`/`Option` (also crate `PyResult`) |
+| `_emit_preserving_call` | Same two targets; owned string vs borrowed string vs general return |
+| `_construct_adopted_owner` | Inline owners include the library name; crate owners do not need it in their constructor |
+| `_emit_crate_field_read` / `_emit_crate_field_write` | Return/field spec selects the lowering |
+
+For example, classify a Rust-owned string contract, then inspect one
+target-dependent hook:
+
+```julia
+using RustCall
+
+c = RustCall.ffi_return_contract("String"; abi = "string", owner = "greet")
+spec = RustCall._classify_contract_return(c)
+typeof(spec)       # RustCall._OwnedStringReturnSpec
+spec.free_symbol   # "greet_free_rust_string"
+
+scope = ["nested", "mod"]
+RustCall._emit_handle_scope(RustCall.InlineEmitTarget(), scope) # nothing
+RustCall._emit_handle_scope(RustCall.CrateEmitTarget(), scope)  # ["nested", "mod"]
+```
+
+In `_emit_preserving_call`, selecting an owned string emits a
+`CRustString` call and its matching release path, whereas a borrowed
+string uses `CRustStr` and does not release a Rust allocation. The
+inline and crate methods obtain the call target differently, but the
+release pointer for an owned value must come from the same library image
+as the producer, not a later name lookup. Likewise, `_adopt_owned_return`
+shares null-pointer/failed-adoption handling and uses
+`_construct_adopted_owner` to select the constructor shape.
+The binding surface and public signatures remain unchanged by this
+classification.
+
+### Methods and field accessors
+
+Methods have another independent axis, the receiver:
+
+```text
+AbstractMethodReceiver              AbstractInlineFieldSpec
+├── _ConstructorReceiver            ├── _InlinePlainField
+├── _StaticReceiver                 ├── _InlineOwnedStringField
+└── _InstanceReceiver               └── _InlineBorrowedStringField
+```
+
+`_classify_method_receiver` distinguishes constructors, static methods
+and instance methods; `_classify_method_return` (and the inline variant)
+selects the return spec, including boxed `Self` and
+`Result<Self, E>` with boxed success. In the crate emitter,
+`_emit_crate_method_definition` dispatches on the receiver and
+`_emit_crate_method_body` on the return spec. `_method_payload_plan`
+and `_payload_decode_expr` distinguish `Result` from `Option`;
+`_classify_payload_return` rejects other payload kinds. In
+`src/ffi/structs.jl`, inline method emission and
+`_inline_method_payload_wrapper` use the same receiver/return vocabulary,
+without emitting constant true/false receiver branches into instance
+method bodies.
+
+Inline field access used to interpret tagged tuples (getter, kind, release
+symbol and Julia type) in generated property methods. Now
+`_inline_field_spec` builds the appropriate spec; `Base.getproperty` and
+`Base.setproperty!` delegate eligible field operations to
+`_read_inline_field` and `_write_inline_field!`. For instance, dispatch
+on `_InlineOwnedStringField` preserves the receiver and uses its getter
+and release symbol, whereas `_InlinePlainField` selects the scalar/plain
+call and conversion. Eligibility and lifetime checks, panic handling and
+preservation still matter: dispatch selects the path, not permission to
+read or mutate an arbitrary field.
+
+### Contract, loading and state decisions
+
+The same approach also applies below and around the wrapper emitter:
+
+| Source | Hierarchies and responsibilities |
+|--------|----------------------------------|
+| `src/ffi/ffi_contract.jl` | `AbstractFFIABIKind` (e.g. `_PtrLenABI`, `_PtrLenCapABI`), `AbstractFFIDirection` (argument/return), `AbstractFFIStrictMode` (error/warn/none): select slots, aggregate, ownership, release and unsupported-return handling while retaining Symbol-based entry points. |
+| `src/loading/policy_types.jl`, `loadpolicy.jl` | `AbstractPanicStrategy`, `AbstractArtifactRegistry`, `AbstractRegistrationMode`: classify `LoadPolicy` symbols, resolve panic settings and dispatch registration/replacement without changing the policy fields. |
+| `src/loading/state_filter.jl` | `AbstractStateFilterWatch` with `_VectorFilterWatch`, `_DictFilterWatch`, `_SetFilterWatch`: dispatch mutation observation, recovery and filter rejection instead of inspecting a `kind::Symbol` field. |
+
+An example of genuine two-argument dispatch in the contract layer is
+`_ffi_ownership_for`: a pointer-length argument is Julia-owned, while a
+pointer-length return is borrowed; a pointer-length-capacity return is
+Rust-owned.
+
+```julia
+using RustCall
+
+RustCall._ffi_ownership_for(:ptr_len, :argument)     # :owned_by_julia
+RustCall._ffi_ownership_for(:ptr_len, :return)       # :borrowed
+RustCall._ffi_ownership_for(:ptr_len_cap, :return)   # :owned_by_rust
+```
+
+The Symbol overload classifies both dimensions and delegates to the typed
+methods. This is how ownership rules can be explicit without changing the
+manifest format. For loading, an unknown crate panic profile is handled
+conservatively by `must_assume_unwind`; registration dispatch preserves
+the loader's lock and image-lifetime invariants described above.
+
+### Maintaining and testing the dispatch layer
+
+The benefit is locality: a new lowering should be classified in one place
+and implemented in the relevant methods, rather than requiring matching
+lists of branches in several emitters. The shared defaults, specific
+methods and boundary validations should be reviewed together. Type
+dispatch is not exhaustive pattern matching or the Rust borrow checker;
+missing methods, ambiguous intersections, bad metadata and incorrect
+`ccall` signatures can still cause errors or undefined behavior.
+
+Small non-parametric ABI/return/target specs avoid encoding every manifest
+spelling, symbol or Boolean combination as a type parameter. Dispatch may
+enable inference and specialization, but more specializations can increase
+compilation latency and code size; the refactoring is not by itself a
+measured speedup. The state-filter code retains `@nospecialize` on container
+values to limit specialization. Keep generation-time decisions separate
+from the hot call path and benchmark both first-call latency and steady-state
+calls when changing this design.
+
+The focused regression suites are `test/test_ownership.jl`,
+`test/test_arg_abi_dispatch.jl`, `test/test_emit_target_return_dispatch.jl`,
+`test/test_method_wrapper_dispatch.jl`, `test/test_ffi_contract_dispatch.jl`
+and `test/test_loading_dispatch.jl`. Run `test/test_aqua.jl` for method
+ambiguities, examine inference with JET.jl, and run the relevant end-to-end
+FFI, finalizer and hot-reload tests. The suite's written-bindings surface
+fixture also guards the generated API: changing an emitter's implementation
+must not silently change the public bindings.
+
 ## Where to look when changing something
 
 | To change | Look at | And run |
