@@ -541,6 +541,50 @@ function _pyo3_host_required_shape(shape::Union{Nothing, PyO3Shape}, what::Abstr
                     "(or `julia --project deps/build.jl` in a checkout)."))
 end
 
+abstract type AbstractPyO3ShapeKind end
+struct _PyUnitShape <: AbstractPyO3ShapeKind end
+struct _PyScalarShape <: AbstractPyO3ShapeKind end
+struct _PyStringShape <: AbstractPyO3ShapeKind end
+struct _PyVecShape <: AbstractPyO3ShapeKind end
+struct _PyOptionShape <: AbstractPyO3ShapeKind end
+struct _PyArrayShape <: AbstractPyO3ShapeKind end
+struct _PyInjectedShape <: AbstractPyO3ShapeKind end
+struct _PyOpaqueShape <: AbstractPyO3ShapeKind end
+
+function _pyo3_shape_kind(kind::Symbol)::AbstractPyO3ShapeKind
+    kind === :unit && return _PyUnitShape()
+    kind === :scalar && return _PyScalarShape()
+    kind === :string && return _PyStringShape()
+    kind === :vec && return _PyVecShape()
+    kind === :option && return _PyOptionShape()
+    kind === :array && return _PyArrayShape()
+    kind === :injected && return _PyInjectedShape()
+    return _PyOpaqueShape()
+end
+
+_pyo3_shape_kind(shape::PyO3Shape) = _pyo3_shape_kind(shape.kind)
+
+_pyo3_shape_is_injected(::_PyInjectedShape) = true
+_pyo3_shape_is_injected(::AbstractPyO3ShapeKind) = false
+
+_pyo3_host_read_type(::_PyUnitShape, ::PyO3Shape) = :Nothing
+_pyo3_host_read_type(::_PyScalarShape, shape::PyO3Shape) =
+    something(_pyo3_host_scalar_type(shape.name), :Any)
+_pyo3_host_read_type(::_PyStringShape, ::PyO3Shape) = :String
+_pyo3_host_read_type(::_PyVecShape, shape::PyO3Shape) =
+    :(Vector{$(_pyo3_host_read_type(shape.inner::PyO3Shape))})
+_pyo3_host_read_type(::_PyOptionShape, shape::PyO3Shape) =
+    _pyo3_host_read_type(shape.inner::PyO3Shape)
+function _pyo3_host_read_type(::_PyArrayShape, shape::PyO3Shape)
+    element = _pyo3_host_scalar_type(shape.name)
+    element === nothing && return :Any
+    shape.rank == 0 && return element
+    shape.rank == 1 && return :(Vector{$element})
+    shape.rank == 2 && return :(Matrix{$element})
+    return :(Array{$element})
+end
+_pyo3_host_read_type(::AbstractPyO3ShapeKind, ::PyO3Shape) = :Any
+
 """
     _pyo3_host_read_type(shape) -> Union{Symbol, Expr}
 
@@ -549,33 +593,19 @@ is": a scalar's Julia type, `String`, a `Vector` of the element's hint, a numpy
 array by its element and rank. An `Option` is its payload's hint: `None` is
 `nothing` whatever the hint (`_pyo3_from_python`).
 """
-function _pyo3_host_read_type(shape::PyO3Shape)
-    kind = shape.kind
-    kind === :unit && return :Nothing
-    kind === :scalar && return something(_pyo3_host_scalar_type(shape.name), :Any)
-    kind === :string && return :String
-    kind === :vec && return :(Vector{$(_pyo3_host_read_type(shape.inner))})
-    kind === :option && return _pyo3_host_read_type(shape.inner)
-    if kind === :array
-        element = _pyo3_host_scalar_type(shape.name)
-        element === nothing && return :Any
-        shape.rank == 0 && return element
-        shape.rank == 1 && return :(Vector{$element})
-        shape.rank == 2 && return :(Matrix{$element})
-        return :(Array{$element})
-    end
-    return :Any
-end
+_pyo3_host_read_type(shape::PyO3Shape) = _pyo3_host_read_type(_pyo3_shape_kind(shape), shape)
 
 # The `T` of the `RustResult{T, String}` a `PyResult` return is reported as:
 # the hint, with `Nothing` admitted for an `Option`. A value outside it is
 # reported under `Any` (`_pyo3_ok`), so the hint never fails a call.
-function _pyo3_host_result_type(shape::PyO3Shape)
+function _pyo3_host_result_type(::_PyOptionShape, shape::PyO3Shape)
     jt = _pyo3_host_read_type(shape)
-    jt === :Any && return :Any
-    shape.kind === :option && return :(Union{Nothing, $jt})
-    return jt
+    return jt === :Any ? :Any : :(Union{Nothing, $jt})
 end
+_pyo3_host_result_type(kind::AbstractPyO3ShapeKind, shape::PyO3Shape) =
+    _pyo3_host_read_type(kind, shape)
+_pyo3_host_result_type(shape::PyO3Shape) =
+    _pyo3_host_result_type(_pyo3_shape_kind(shape), shape)
 
 """
     _pyo3_host_value_expr(call, shape) -> Expr
@@ -618,7 +648,7 @@ function _pyo3_host_args(arg_names, shapes, python_defaults, python_kinds;
         # not part of the Julia signature (#424).
         drop_leading && i == 1 && continue
         shape = _pyo3_host_required_shape(shapes[i], "argument `$name` of $what")
-        shape.kind === :injected && continue
+        _pyo3_shape_is_injected(_pyo3_shape_kind(shape)) && continue
         kind = i <= length(python_kinds) ? String(python_kinds[i]) : ""
         kind == "keyword_only" && break
         sym = Symbol(name)
@@ -630,34 +660,57 @@ function _pyo3_host_args(arg_names, shapes, python_defaults, python_kinds;
     return syms, sig, conv, defaults
 end
 
+abstract type AbstractPyO3HostReturn end
+struct _PyHostResultReturn <: AbstractPyO3HostReturn end
+struct _PyHostUnitReturn <: AbstractPyO3HostReturn end
+struct _PyHostValueReturn <: AbstractPyO3HostReturn end
+
+function _classify_pyo3_host_return(return_kind::Symbol, shape::PyO3Shape)::AbstractPyO3HostReturn
+    return_kind === :py_result && return _PyHostResultReturn()
+    (return_kind === :unit || _pyo3_shape_kind(shape) isa _PyUnitShape) && return _PyHostUnitReturn()
+    return _PyHostValueReturn()
+end
+
+function _pyo3_host_single_def(::_PyHostResultReturn, name::Symbol, sig::Vector{Any},
+                               call::Expr, shape::PyO3Shape, construct::Union{Nothing, Symbol})
+    valued = construct === nothing ? _pyo3_host_value_expr(call, shape) : @_emitted(:($construct($call)))
+    jt = construct === nothing ? _emitted_type(_pyo3_host_result_type(shape)) : construct
+    body = @_emitted quote
+        try
+            return _pyo3_ok($valued, $jt)
+        catch rustcall′err
+            rustcall′err isa PythonCall.PyException || rethrow()
+            return RustCall.RustResult{$jt, String}(false, sprint(showerror, rustcall′err))
+        end
+    end
+    return Expr(:function, Expr(:call, name, sig...), body)
+end
+
+function _pyo3_host_single_def(::_PyHostUnitReturn, name::Symbol, sig::Vector{Any},
+                               call::Expr, ::PyO3Shape, ::Union{Nothing, Symbol})
+    body = @_emitted quote
+        $call
+        return nothing
+    end
+    return Expr(:function, Expr(:call, name, sig...), body)
+end
+
+function _pyo3_host_single_def(::_PyHostValueReturn, name::Symbol, sig::Vector{Any},
+                               call::Expr, shape::PyO3Shape, construct::Union{Nothing, Symbol})
+    valued = construct === nothing ? _pyo3_host_value_expr(call, shape) : @_emitted(:($construct($call)))
+    return Expr(:function, Expr(:call, name, sig...), Expr(:block, valued))
+end
+
 # One `function` definition, shaped by the return kind. `:py_result` catches the
 # interpreter's exception and reports it as the `Err` payload. A constructor
 # (`construct`, the class's Julia type) wraps what `#[new]` returns: an object
 # of that class, by what a constructor is.
 function _pyo3_host_single_def(name::Symbol, sig::Vector{Any}, call::Expr, return_kind::Symbol,
                                shape::PyO3Shape, construct::Union{Nothing, Symbol})
-    if return_kind === :py_result
-        valued = construct === nothing ? _pyo3_host_value_expr(call, shape) : @_emitted(:($construct($call)))
-        jt = construct === nothing ? _emitted_type(_pyo3_host_result_type(shape)) : construct
-        body = @_emitted quote
-            try
-                return _pyo3_ok($valued, $jt)
-            catch rustcall′err
-                rustcall′err isa PythonCall.PyException || rethrow()
-                return RustCall.RustResult{$jt, String}(false, sprint(showerror, rustcall′err))
-            end
-        end
-        return Expr(:function, Expr(:call, name, sig...), body)
-    elseif return_kind === :unit || shape.kind === :unit
-        body = @_emitted quote
-            $call
-            return nothing
-        end
-        return Expr(:function, Expr(:call, name, sig...), body)
-    else
-        valued = construct === nothing ? _pyo3_host_value_expr(call, shape) : @_emitted(:($construct($call)))
-        return Expr(:function, Expr(:call, name, sig...), Expr(:block, valued))
-    end
+    return _pyo3_host_single_def(
+        _classify_pyo3_host_return(return_kind, shape),
+        name, sig, call, shape, construct,
+    )
 end
 
 # One definition per *arity* the call accepts: PyO3's trailing defaults are
@@ -709,6 +762,43 @@ _pyo3_host_class_base(s::RustStructInfo) =
     _pyo3_host_python_attr(@_emitted(:(_pyo3_module())), s.python_path,
                            _pyo3_host_python_name(s.name, s.python_name))
 
+function _classify_pyo3_host_receiver(m::RustMethod)::AbstractMethodReceiver
+    m.is_constructor && return _ConstructorReceiver()
+    (m.is_static || m.is_classmethod) && return _StaticReceiver()
+    return _InstanceReceiver()
+end
+
+function _emit_pyo3_host_method(::_ConstructorReceiver, jname::Symbol, class_base::Expr,
+                                m::RustMethod, ::String, sig::Vector{Any},
+                                conv::Vector{Any}, defaults::Vector{Bool}, shape::PyO3Shape)
+    callof = convs -> Expr(:call, class_base, convs...)
+    return _pyo3_host_defs(jname, Any[], sig, conv, defaults, callof,
+                           m.return_kind, shape; construct = jname)
+end
+
+function _emit_pyo3_host_method(::_StaticReceiver, ::Symbol, class_base::Expr,
+                                m::RustMethod, python::String, sig::Vector{Any},
+                                conv::Vector{Any}, defaults::Vector{Bool}, shape::PyO3Shape)
+    # `#[classmethod]`'s class argument is dropped above: Python's bound
+    # descriptor supplies it (#424).
+    base = _pyo3_host_attr(class_base, python)
+    callof = convs -> Expr(:call, base, convs...)
+    return _pyo3_host_defs(Symbol(julia_method_name(m)), Any[], sig, conv, defaults, callof,
+                           m.return_kind, shape)
+end
+
+function _emit_pyo3_host_method(::_InstanceReceiver, jname::Symbol, ::Expr,
+                                m::RustMethod, python::String, sig::Vector{Any},
+                                conv::Vector{Any}, defaults::Vector{Bool}, shape::PyO3Shape)
+    # An instance method: the object is the first Julia argument, and the
+    # Python object it holds is the receiver. A `&mut self` method mutates
+    # that same object, so no extra step is needed.
+    receiver = _pyo3_host_attr(@_emitted(:(getfield(rustcall′obj, $(QuoteNode(_PYO3_HOST_HANDLE_FIELD))))), python)
+    callof = convs -> Expr(:call, receiver, convs...)
+    return _pyo3_host_defs(Symbol(julia_method_name(m)), Any[@_emitted(:(rustcall′obj::$jname))],
+                           sig, conv, defaults, callof, m.return_kind, shape)
+end
+
 # `class_base` is the expression for the class object itself (with the
 # declarative module path, when any); a constructor calls it, a static or class
 # method calls an attribute of it, and an instance method calls an attribute of
@@ -720,26 +810,10 @@ function _pyo3_host_method_expr(jname::Symbol, class_base::Expr, m::RustMethod)
                                              drop_leading = m.is_classmethod, what)
     python = _pyo3_host_python_name(m.name, m.python_name)
     shape = _pyo3_host_required_shape(m.py_return_shape, "the return of $what")
-    if m.is_constructor
-        callof = convs -> Expr(:call, class_base, convs...)
-        return _pyo3_host_defs(jname, Any[], sig, conv, defaults, callof,
-                               m.return_kind, shape; construct = jname)
-    elseif m.is_static || m.is_classmethod
-        # `#[classmethod]`'s class argument is dropped above: Python's bound
-        # descriptor supplies it (#424).
-        base = _pyo3_host_attr(class_base, python)
-        callof = convs -> Expr(:call, base, convs...)
-        return _pyo3_host_defs(Symbol(julia_method_name(m)), Any[], sig, conv, defaults, callof,
-                               m.return_kind, shape)
-    else
-        # An instance method: the object is the first Julia argument, and the
-        # Python object it holds is the receiver. A `&mut self` method mutates
-        # that same object, so no extra step is needed.
-        receiver = _pyo3_host_attr(@_emitted(:(getfield(rustcall′obj, $(QuoteNode(_PYO3_HOST_HANDLE_FIELD))))), python)
-        callof = convs -> Expr(:call, receiver, convs...)
-        return _pyo3_host_defs(Symbol(julia_method_name(m)), Any[@_emitted(:(rustcall′obj::$jname))], sig, conv, defaults,
-                               callof, m.return_kind, shape)
-    end
+    return _emit_pyo3_host_method(
+        _classify_pyo3_host_receiver(m), jname, class_base, m, python,
+        sig, conv, defaults, shape,
+    )
 end
 
 # Whether PyO3 exposes a getter / setter for the field, per the manifest. A
