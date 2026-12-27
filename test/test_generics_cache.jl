@@ -874,6 +874,13 @@ end
                 leftovers = filter(f -> endswith(f, ".tmp") && f != basename(foreign),
                                    readdir(dirname(path)))
                 @test isempty(leftovers)
+                rm(path)
+                mkdir(path)
+                marker = joinpath(path, "keep")
+                write(marker, "fixture")
+                @test_throws Base.IOError RustCall.save_specialization_record(key, record)
+                @test isfile(marker) && read(marker, String) == "fixture"
+                @test read(foreign, String) == "another session's bytes"
             finally
                 RustCall._reset_cache_dir_memo!()
             end

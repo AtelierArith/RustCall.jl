@@ -67,7 +67,9 @@ Manifest*.toml
 LocalPreferences.toml
 JuliaLocalPreferences.toml
 
+# Keep generated builds out of the tree. The Julia build modules are source.
 build
+!/src/build/
 *.log
 .worktree
 .worktrees/

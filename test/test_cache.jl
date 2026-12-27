@@ -602,14 +602,54 @@ end
 
         # Text that is not JSON is reported and treated as absent, as before.
         test_key5 = "test_metadata_garbage_646"
-        write(joinpath(RustCall.get_metadata_dir(), "$(test_key5).json"), "{ not json")
-        @test (@test_logs (:warn,) RustCall.load_cache_metadata(test_key5)) === nothing
+        # An unknown escape used to silently drop the backslash, changing
+        # the stored function name. Reject the entire entry instead.
+        path5 = joinpath(RustCall.get_metadata_dir(), "$(test_key5).json")
+        for invalid in ("{ not json", """{"functions":["name\\q"]}""")
+            write(path5, invalid)
+            @test (@test_logs (:warn,) RustCall.load_cache_metadata(test_key5)) === nothing
+        end
 
         # Clean up test metadata files
         metadata_dir = RustCall.get_metadata_dir()
         for k in [test_key, test_key2, test_key3, test_key4, test_key5]
             p = joinpath(metadata_dir, "$(k).json")
             isfile(p) && rm(p)
+        end
+    end
+
+    @testset "Failed record publication preserves the previous entry" begin
+        using Dates
+        with_isolated_depot() do depot
+            key = "6"^64
+            path = joinpath(RustCall.get_metadata_dir(), key * ".json")
+            info = RustCall.CacheMetadata(key, "hash", "cfg", "target", DateTime(2026), ["sum"])
+            @test RustCall.save_cache_metadata(key, info) == path
+            original = read(path)
+
+            # The failure comes partway through the array. A reader still
+            # gets the original record and the failed attempt leaves no file.
+            push!(info.functions, String(UInt8[0xff]))
+            @test_throws ArgumentError RustCall.save_cache_metadata(key, info)
+            @test read(path) == original
+            @test RustCall.load_cache_metadata(key).functions == ["sum"]
+            @test !any(endswith(".tmp"), readdir(dirname(path)))
+            pop!(info.functions)
+
+            # A directory occupying a record path must survive a failed rename.
+            function check_collision(save, destination)
+                mkpath(destination)
+                marker = joinpath(destination, "keep")
+                write(marker, "fixture")
+                @test_throws Base.IOError save()
+                @test isfile(marker) && read(marker, String) == "fixture"
+                @test !any(endswith(".tmp"), readdir(dirname(destination)))
+            end
+            rm(path)
+            check_collision(() -> RustCall.save_cache_metadata(key, info), path)
+            lib = joinpath(depot, "lib")
+            write(lib, "fixture")
+            check_collision(() -> RustCall._save_checksum(key, lib), lib * ".sha256")
         end
     end
 

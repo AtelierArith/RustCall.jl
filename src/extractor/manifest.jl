@@ -1288,18 +1288,9 @@ function save_specialization_record(cache_key::AbstractString, record::Specializ
                 "has_borrowed_string_helper" => fn.has_borrowed_string_helper,
             ) for (member, fn) in record.members],
         )
-        # A unique name: `CACHE_LOCK` serializes this process only, and a
-        # fixed `path * ".tmp"` let two sessions saving one key truncate each
-        # other's file (#394, #460).
-        tmp = _publish_temp_path(path)
-        try
-            open(io -> TOML.print(io, doc), tmp, "w")
-            mv(tmp, path, force = true)
-        catch
-            rm(tmp; force = true)
-            rethrow()
+        return _write_cache_record(path) do io
+            TOML.print(io, doc)
         end
-        return path
     end
 end
 

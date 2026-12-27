@@ -52,6 +52,7 @@ include("ffi/exceptions.jl")
 # looked up again (#258). Included before cache.jl, which shares its depot
 # selection, and written so `deps/build.jl` can include the same file.
 include("native_layout.jl")
+include("artifacts/publication.jl")
 include("artifacts/extractor_identity.jl")
 
 include("artifacts/cache.jl")

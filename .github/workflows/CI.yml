@@ -29,6 +29,14 @@ jobs:
       - uses: actions/checkout@v6
       - name: Check string interpolation patterns
         run: bash scripts/lint_interpolation.sh src
+      - name: Check that ignore rules leave source modules visible
+        run: |
+          ignored=$(git ls-files --cached --ignored --exclude-per-directory=.gitignore -- src)
+          if [[ -n "$ignored" ]]; then
+            echo "Project ignore rules match these source files"
+            printf '%s\n' "$ignored"
+            exit 1
+          fi
       - name: Check that Julia does not parse Rust syntax with regexes
         run: bash scripts/lint_rust_syntax_regex.sh src
       - name: Check that artifact identity goes through src/artifacts/artifact_id.jl
