@@ -65,6 +65,18 @@ using RustCall
         pub fn dispatch_cache_value() -> i32 { 1 }
         """
 
+        @testset "Julia type assertions in Rust comparisons" begin
+            expected = Int32(1)
+            @test (@rust dispatch_cache_value() == expected::Int32)
+            values = [expected]
+            @test (@rust dispatch_cache_value() == values[1]::eltype(values))
+            @test (@rust dispatch_cache_value() == expected::Core.typeof(expected))
+            @test (@rust dispatch_cache_value() == (expected + Int32(0))::typeof(expected))
+            @test (@rust dispatch_cache_value() ≉ 2)
+            @test (@rust 0 < dispatch_cache_value()::Int32 <= expected::Int32)
+            @test_throws TypeError (@rust dispatch_cache_value() == expected::Float64)
+        end
+
         # One call site, fixed for the rest of this file: its cache object is
         # created when the macro expands and never again, which is what makes
         # the reload below a test of invalidation rather than of redefinition.

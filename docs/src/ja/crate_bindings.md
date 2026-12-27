@@ -173,6 +173,8 @@ RustCall.boundary_report("/path/to/my_math")
 const B = @rust_crate "/path/to/crate" release=false features=["simd"]
 ```
 
+各オプションは一度だけ指定します。複数の Cargo feature を有効にする場合は、`features=["simd", "parallel"]` のようにまとめて渡します。
+
 | オプション | 既定値 | 意味 |
 |------------|--------|------|
 | `release=true/false` | `true` | 最適化ビルド。`false` はビルドが速く実行が遅い debug |

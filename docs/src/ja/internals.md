@@ -151,7 +151,7 @@ Rust 構文はすべて [syn](https://docs.rs/syn) で解析します。Julia �
 
 | ディレクトリ | 役割 | 主な入口 |
 |--------------|------|----------|
-| macros | マクロ・マニフェスト・生成・ジェネリクス | ruststr、rustmacro、manifest、julia_functions、generics |
+| macros | マクロ・マニフェスト・生成・ジェネリクス | ruststr、rust_call_expansion、rustmacro、julia_functions、generics |
 | build | コンパイラと Cargo | compiler、cargoproject、cargobuild、dependencies |
 | artifacts | 識別とキャッシュ | artifact_id、cache |
 | loading | 登録・置換・退役 | loadpolicy、hot_reload |
@@ -313,6 +313,9 @@ RustCall.call_rust_function(target.func_ptr, Int32, Int32(1), Int32(2))
 `guard_rust_panic_ptr` は直後に捕捉チャネルを読みます。非ゼロなら番兵を復号せず `RustPanicError` にします。チャネルはスレッドローカルなので、Rust 呼び出しとチャネル読み取りの間にロック・ログ・I/O など**yield し得る処理を置きません**。チャネルは事前に取得します。
 
 ## [名前による rust 呼び出し](@id @rust:-calling-a-symbol-by-name)
+
+`src/macros/rust_call_expansion.jl` は `@rust f(args...)::T` を、
+`src/macros/rustmacro.jl` にある次の関数の呼び出しへ展開します。
 
 ```julia
 RustCall._rust_call_typed_cached(CACHE, @__MODULE__, "", "f", T, args...)

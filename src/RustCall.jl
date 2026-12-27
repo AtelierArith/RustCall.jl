@@ -23,7 +23,7 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
 \"\"\"
 
 # Call the function
-result = @rust add(10i32, 20i32)
+result = @rust add(Int32(10), Int32(20))
 ```
 """
 module RustCall
@@ -87,9 +87,11 @@ include("build/cargobuild.jl")
 
 include("macros/ruststr.jl")
 include("loading/module_state.jl")
+include("macros/rust_call_expansion.jl")
 include("macros/rustmacro.jl")
 
 # Phase 2: Generics support
+include("macros/generic_types.jl")
 include("macros/generics.jl")
 
 # Phase 4: Object mapping support

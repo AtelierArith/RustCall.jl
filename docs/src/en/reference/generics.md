@@ -9,7 +9,7 @@ user-facing guide.
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "generics.jl")]
+Pages = [joinpath("src", "macros", file) for file in ("generic_types.jl", "generics.jl")]
 ```
 
 ## `#[julia]` functions (`src/macros/julia_functions.jl`)

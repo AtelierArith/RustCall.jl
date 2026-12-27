@@ -32,7 +32,7 @@ snippet as a `#[julia]` function in `rust"""..."""` (see [Migrating from `@irust
   table every code path consults, and the type translation shims over it
   (`ffi_contract.jl`, `typetranslation.jl`).
 - [Front doors](reference/compilation.md) — `rust"""..."""` and `@rust`
-  (`ruststr.jl`, `rustmacro.jl`).
+  (`ruststr.jl`, `rust_call_expansion.jl`, `rustmacro.jl`).
 - [Compiler and codegen](reference/codegen.md) — the `rustc` invocation, the
   reader for Cargo's JSON and the generated `ccall`s (`compiler.jl`, `json.jl`,
   `codegen.jl`).

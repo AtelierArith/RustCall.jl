@@ -114,6 +114,24 @@ end
     @test string(add_bound) == "Add<Output = T>"
     @test string(RustCall.TypeConstraints([copy_bound, add_bound])) == "Copy + Add<Output = T>"
     @test copy_bound == RustCall.TraitBound("Copy", String[])
+
+    # Separate manifest reads allocate distinct vectors for identical bounds.
+    entry = Dict("type_params" => [Dict("name" => "T", "bounds" => [
+        Dict("trait_name" => "Copy"),
+        Dict("trait_name" => "Add", "type_params" => ["Output = T"]),
+    ])])
+    parsed = RustCall.manifest_constraints(entry)[:T]
+    expected = RustCall.TypeConstraints([copy_bound, add_bound])
+    for (a, b) in ((parsed, expected), (RustCall.TypeConstraints(), RustCall.TypeConstraints()),
+                   (parsed.bounds[1], copy_bound), (parsed.bounds[2], add_bound))
+        @test isequal(a, b)
+        @test hash(a, UInt(42)) == hash(b, UInt(42))
+        @test length(Set([a, b])) == 1
+        @test get(Dict(a => :found), b, :absent) === :found
+    end
+    @test parsed != RustCall.TypeConstraints([add_bound, copy_bound])
+    @test add_bound != RustCall.TraitBound("Add", ["Output = U"])
+    @test string(RustCall.TypeConstraints()) == ""
 end
 
 @testset "Generic function registration and inference (#170)" begin

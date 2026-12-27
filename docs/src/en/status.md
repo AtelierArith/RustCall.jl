@@ -30,7 +30,8 @@ git ls-files 'src/*.jl' 'src/**/*.jl' 'test/test_*.jl' 'benchmark/*.jl' 'deps/*/
 ### Julia entry points
 - `src/RustCall.jl`: module entrypoint, exports, initialization.
 - `src/macros/ruststr.jl`: `rust"""` processing, and compilation/load integration.
-- `src/macros/rustmacro.jl`: `@rust`, call expansion.
+- `src/macros/rust_call_expansion.jl` parses `@rust` expressions.
+- `src/macros/rustmacro.jl` defines `@rust` and resolves calls at run time.
 
 ### Compilation and code generation
 - `src/build/compiler.jl`: rustc invocation and compile orchestration.
@@ -52,7 +53,8 @@ git ls-files 'src/*.jl' 'src/**/*.jl' 'test/test_*.jl' 'benchmark/*.jl' 'deps/*/
 
 ### Caching and generics
 - `src/artifacts/cache.jl`: compiled artifact cache.
-- `src/macros/generics.jl`: monomorphization and generic function support.
+- `src/macros/generic_types.jl` defines trait bounds and generic function signatures.
+- `src/macros/generics.jl` registers and specializes generic functions.
 
 ## Test and CI Status
 

@@ -213,6 +213,8 @@ panic in a `#[julia]` item is caught and raised as
 const B = @rust_crate "/path/to/crate" release=false features=["simd"]
 ```
 
+Specify each option once. To enable multiple Cargo features, pass them together in `features=["simd", "parallel"]`.
+
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `release=true/false` | `true` | Build optimized (`--release`) or in Cargo's debug profile. Debug builds compile faster and run slower. |

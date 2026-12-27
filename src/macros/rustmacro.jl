@@ -10,13 +10,18 @@ Call a Rust function from Julia.
 - `@rust func(args...)::RetType` - Call with explicit return type
 - `@rust lib::func(args...)` - Call from a specific library
 
+In comparisons, bare calls such as `f(x)` and `lib::f(x)` select Rust
+functions. Julia operators, field accesses and indexing keep their normal
+meaning. Write `y::Core.typeof(x)` for a Julia assertion when the shorter
+`y::typeof(x)` would look like a call to `typeof` in library `y`.
+
 # Examples
 ```julia
 # Simple call (types inferred from arguments)
-@rust add(10i32, 20i32)
+@rust add(Int32(10), Int32(20))
 
 # With explicit return type
-@rust add(10, 20)::Int32
+@rust add(Int32(10), Int32(20))::Int32
 
 # From specific library
 @rust mylib::multiply(3.0, 4.0)
@@ -24,150 +29,6 @@ Call a Rust function from Julia.
 """
 macro rust(expr)
     return rust_impl(__module__, expr)
-end
-
-const RUST_COMPARISON_OPS = (
-    Symbol("=="),
-    Symbol("==="),
-    Symbol("!="),
-    Symbol("!=="),
-    Symbol("<"),
-    Symbol("<="),
-    Symbol(">"),
-    Symbol(">="),
-    Symbol("\u2248"),
-    # The Unicode spellings of the operators above (#644): `Meta.parse` keeps
-    # them as their own call heads, so without them `@rust f(x) ≠ g(y)` was
-    # expanded as a call to a Rust function named `≠`.
-    Symbol("\u2260"),  # ≠
-    Symbol("\u2264"),  # ≤
-    Symbol("\u2265"),  # ≥
-    Symbol("\u2261"),  # ≡
-    Symbol("\u2262"),  # ≢
-)
-
-"""
-    _rust_comparison_operand(mod, expr)
-
-Process an operand of a comparison in `@rust`.  If the expression looks
-like a Rust call (or qualified call), expand it via `rust_impl`; otherwise
-just escape it so plain Julia values pass through unchanged.
-"""
-function _rust_comparison_operand(mod, expr)
-    if isexpr(expr, :call)
-        fname = expr.args[1]
-        # Only treat as a Rust call if the function name is a plain identifier
-        # (not a Julia operator like +, -, *, /).  Operator calls such as
-        # `10.0 / 3.0` should stay on the Julia side.
-        if fname isa Symbol && !Base.isoperator(fname)
-            return rust_impl(mod, expr)
-        end
-    elseif isexpr(expr, :(::))
-        return rust_impl(mod, expr)
-    end
-    return esc(expr)
-end
-
-"""
-    rust_impl(mod, expr)
-
-Implementation of the @rust macro.
-"""
-function rust_impl(mod, expr)
-    if isexpr(expr, :call)
-        op = expr.args[1]
-        if op isa Symbol && op in RUST_COMPARISON_OPS
-            if length(expr.args) != 3
-                error("Invalid @rust syntax: $expr")
-            end
-            lhs = expr.args[2]
-            rhs = expr.args[3]
-            rust_lhs = _rust_comparison_operand(mod, lhs)
-            rust_rhs = _rust_comparison_operand(mod, rhs)
-            return Expr(:call, op, rust_lhs, rust_rhs)
-        end
-    end
-    # A chained comparison, `@rust a < f(x) <= b` (#644): operands at the odd
-    # positions, operators between them.
-    if isexpr(expr, :comparison) && isodd(length(expr.args)) && length(expr.args) >= 3
-        ops = expr.args[2:2:end]
-        all(op -> op isa Symbol && op in RUST_COMPARISON_OPS, ops) ||
-            error("Invalid @rust syntax: $expr")
-        return Expr(:comparison,
-                    (isodd(i) ? _rust_comparison_operand(mod, a) : a
-                     for (i, a) in enumerate(expr.args))...)
-    end
-
-    # Handle return type annotation:
-    # - @rust func(args...)::Type
-    # - @rust lib::func(args...)::Type
-    if isexpr(expr, :(::))
-        lhs = expr.args[1]
-        ret_type = expr.args[2]
-
-        # Qualified call with explicit return type
-        qualified = _parse_qualified_call(lhs)
-        if qualified !== nothing
-            lib_name, call_expr = qualified
-            return rust_impl_qualified(mod, lib_name, call_expr, ret_type)
-        end
-
-        # Regular typed call
-        if isexpr(lhs, :call)
-            return rust_impl_with_type(mod, lhs, ret_type)
-        end
-
-        # Qualified call without return type: @rust lib::func(args...)
-        qualified = _parse_qualified_call(expr)
-        if qualified !== nothing
-            lib_name, call_expr = qualified
-            return rust_impl_qualified(mod, lib_name, call_expr, nothing)
-        end
-
-        error("Expected function call before ::Type, got: $lhs")
-    end
-
-    # Handle library-qualified call: @rust lib::func(args...)
-    qualified = _parse_qualified_call(expr)
-    if qualified !== nothing
-        lib_name, call_expr = qualified
-        return rust_impl_qualified(mod, lib_name, call_expr, nothing)
-    end
-
-    # Handle simple function call: @rust func(args...)
-    if isexpr(expr, :call)
-        return rust_impl_call(mod, expr, nothing)
-    end
-
-    error("Invalid @rust syntax: $expr")
-end
-
-"""
-    rust_impl_call(mod, expr, ret_type)
-
-Handle a simple function call.
-"""
-function rust_impl_call(mod, expr, ret_type)
-    func_name = expr.args[1]
-    args = expr.args[2:end]
-
-    func_name_str = string(func_name)
-    escaped_args = [esc(arg) for arg in args]
-
-    # One cache per expansion, spliced in as a constant: the call site keeps the
-    # snapshot it resolved and re-resolves only when the artifact epoch moves
-    # (#253). `_resolve_lib` moves with it onto the slow path — it walked every
-    # block of the module, on every call.
-    cache = CallTargetCache()
-    if ret_type === nothing
-        # Dynamic dispatch based on argument types
-        return Expr(:call, GlobalRef(RustCall, :_rust_call_dynamic_cached),
-                    cache, mod, "", func_name_str, escaped_args...)
-    else
-        # Static dispatch with known return type
-        return Expr(:call, GlobalRef(RustCall, :_rust_call_typed_cached),
-                    cache, mod, "", func_name_str, esc(ret_type), escaped_args...)
-    end
 end
 
 """
@@ -273,80 +134,6 @@ function _resolve_lib(mod::Module, lib_name::String)
 
     return lib_name
 end
-
-"""
-    rust_impl_with_type(mod, call_expr, ret_type)
-
-Handle a function call with explicit return type.
-"""
-function rust_impl_with_type(mod, call_expr, ret_type)
-    if !isexpr(call_expr, :call)
-        error("Expected function call before ::Type, got: $call_expr")
-    end
-
-    return rust_impl_call(mod, call_expr, ret_type)
-end
-
-"""
-    rust_impl_qualified(mod, lib_name, call_expr, ret_type)
-
-Handle a library-qualified function call: lib::func(args...)
-"""
-function rust_impl_qualified(mod, lib_name, call_expr, ret_type)
-    func_name = call_expr.args[1]
-    args = call_expr.args[2:end]
-    lib_name_str = string(lib_name)
-    func_name_str = string(func_name)
-    escaped_args = map(esc, args)
-
-    cache = CallTargetCache()
-    if ret_type === nothing
-        return Expr(
-            :call,
-            GlobalRef(RustCall, :_rust_call_dynamic_cached),
-            cache, mod, lib_name_str,
-            func_name_str,
-            escaped_args...
-        )
-    end
-
-    return Expr(
-        :call,
-        GlobalRef(RustCall, :_rust_call_typed_cached),
-        cache, mod, lib_name_str,
-        func_name_str,
-        esc(ret_type),
-        escaped_args...
-    )
-end
-
-"""
-    _parse_qualified_call(expr) -> Union{Tuple{Any, Expr}, Nothing}
-
-Parse `lib::func(args...)` into `(lib, call_expr)`.
-"""
-function _parse_qualified_call(expr)
-    if isexpr(expr, :(::)) && length(expr.args) == 2
-        lib_name = expr.args[1]
-        call_expr = expr.args[2]
-        if isexpr(call_expr, :call)
-            return (lib_name, call_expr)
-        end
-    end
-
-    if isexpr(expr, :call) && !isempty(expr.args) && isexpr(expr.args[1], :(::))
-        qualified_name = expr.args[1]
-        if length(qualified_name.args) == 2
-            lib_name = qualified_name.args[1]
-            func_name = qualified_name.args[2]
-            call_expr = Expr(:call, func_name, expr.args[2:end]...)
-            return (lib_name, call_expr)
-        end
-    end
-
-    return nothing
-end
-
 
 """
     _rust_call_dynamic(lib_name::String, func_name::String, args...)
@@ -804,9 +591,6 @@ end
     return guard_rust_panic_ptr(call_rust_function(target.func_ptr, R, args...),
                                 target.channel, func_name)
 end
-
-# Helper to check if an expression is of a specific form
-isexpr(x, head) = isa(x, Expr) && x.head == head
 
 """
     @rust_register(func_name, ret_type, arg_types...)

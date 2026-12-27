@@ -23,7 +23,7 @@ function _collect_strings!(acc, ex)
 end
 
 @testset "@rust comparison operators (#644)" begin
-    for op in (:≠, :≤, :≥, :≡, :≢)
+    for op in (:≈, :≉, :≠, :≤, :≥, :≡, :≢)
         ex = Expr(:call, op, :(f(x)), :y)
         expanded = RustCall.rust_impl(@__MODULE__, ex)
         # The operator stays a Julia comparison of the Rust call and `y` ...
@@ -43,6 +43,13 @@ end
 
     # A chain through an operator `@rust` does not compare with is refused.
     @test_throws ErrorException RustCall.rust_impl(@__MODULE__, :(a < f(x) in b))
+end
+
+@testset "@rust diagnoses incomplete calls at expansion time" begin
+    @test_throws "expected a call before ::Type" macroexpand(@__MODULE__, :(@rust ::Int))
+    for ex in (Expr(:call), Expr(:(::), :lib, Expr(:call)))
+        @test_throws "missing call target" RustCall.rust_impl(@__MODULE__, ex)
+    end
 end
 
 _rust_crate_expansion(ex) = macroexpand(@__MODULE__, ex; recursive = false)
@@ -92,4 +99,35 @@ end
         @test kwargs[:submodule_name] == "B"
         @test kwargs[:build_release] === false
     end
+end
+
+@testset "@rust distinguishes Julia assertions from Rust calls" begin
+    for operand in (:(y::Int32), :((x + 1)::Int), :(Base.abs(x)::Int),
+                    :((x + 1)::typeof(x)), :(Base.abs(x)::typeof(x)),
+                    :(xs[1]::eltype(xs)), :(t.value::typeof(x)), :(y::Core.typeof(x)))
+        expr = Expr(:call, :(==), :(f(x)), operand)
+        expanded = RustCall.rust_impl(@__MODULE__, expr)
+        @test expanded.args[3] == esc(operand)
+    end
+
+    for call in (:(lib::f(x)), :((lib::f)(x)), :((lib::f)(x)::Int32))
+        comparison = RustCall.rust_impl(@__MODULE__, :(0 < $call <= y))
+        @test comparison.args[3].args[1] == RustCall.rust_impl(@__MODULE__, call).args[1]
+        @test _rust_callee_strings(comparison) == ["lib", "f"]
+    end
+    typed = RustCall.rust_impl(@__MODULE__, :(0 < f(x)::typeof(y) <= z))
+    @test _rust_callee_strings(typed) == ["", "f"]
+    @test typed.args[3].args[6] == esc(:(typeof(y)))
+end
+
+@testset "@rust_crate validates options before building" begin
+    @test_throws "duplicate option `release`" _rust_crate_expansion(
+        :(@rust_crate "p" release = true release = false))
+    @test_throws "duplicate option `features`" _rust_crate_expansion(
+        :(@rust_crate "p" features = ["a"] features = ["b"]))
+    # A caller may define its own String. The default must use RustCall's String.
+    kwargs = _load_crate_kwargs(_rust_crate_expansion(:(@rust_crate "p")))
+    @test Core.eval(@__MODULE__, :(let String = nothing
+        $(kwargs[:features])
+    end)) == String[]
 end
