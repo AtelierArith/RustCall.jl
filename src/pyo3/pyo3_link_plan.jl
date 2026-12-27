@@ -922,6 +922,8 @@ cannot be found. Consulted in order:
 4. `python3-config --ldflags`, taking its `-L` directory;
 5. `sysconfig.get_config_var("LIBDIR")` of `python3`.
 
+On Windows the import library comes from `sys.base_prefix/libs` for the
+selected interpreter. A venv shares that directory with its base Python.
 Only an existing directory is returned.
 
 This is the directory half of `python_link_source`, which decides the
@@ -968,14 +970,15 @@ In order:
 3. `PYO3_PYTHON`, when set, is the interpreter — an explicit choice, a virtual
    environment or a Conda interpreter, is never replaced by the first `python3`
    on `PATH` — and the directory is what **that** interpreter reports (its
-   framework prefix on macOS, its `sysconfig` `LIBDIR` otherwise).
+   base prefix plus `libs` on Windows, framework prefix on macOS, and
+   `sysconfig` `LIBDIR` elsewhere).
 4. `RUSTCALL_PYTHON_LIBDIR` alone leaves the interpreter to `PATH`, the
    `python3` / `python` that `python3-config` describes.
-5. A loaded CondaPkg names both: `<envdir>/lib` and the environment's own
-   `python`.
-6. Otherwise the `python3` / `python` on `PATH`: its `sys.executable`, and its
-   directory from the framework prefix (macOS), `python3-config --ldflags`, or
-   `sysconfig` `LIBDIR`, in that order.
+5. A loaded CondaPkg names both the environment's Python and its library
+   directory (`libs` on Windows, `lib` elsewhere).
+6. Otherwise the `python3` / `python` on `PATH` supplies `sys.executable`.
+   Windows uses its base prefix plus `libs`. Other platforms try the framework
+   prefix (macOS), `python3-config --ldflags` and `sysconfig` `LIBDIR` in order.
 
 Every variable is read from `snapshot`, and every interpreter and
 `python3-config` is run under it (#481); without one, a snapshot of `ENV` is
@@ -1009,9 +1012,7 @@ function python_link_source(snapshot::BuildEnvSnapshot)
     for exe in ("python3", "python")
         interpreter = _python_executable(snapshot, exe)
         isempty(interpreter) && continue
-        dir = Sys.isapple() ? _python_framework_prefix(snapshot, exe) : ""
-        isempty(dir) && (dir = _python_config_libdir(snapshot))
-        isempty(dir) && (dir = _python_sysconfig_libdir(snapshot, exe))
+        dir = _python_library_dir_of(snapshot, exe; from_path = true)
         return (dir, interpreter, _python_interpreter_fingerprint(snapshot, exe))
     end
     return ("", "", "")
@@ -1083,7 +1084,7 @@ The shared libraries a `:link_libpython` wrapper needs at **load** time that the
 platform's loader would not find on its own — on Windows, the interpreter's own
 `python3xy.dll`.
 
-The wrapper links the import library in `LIBDIR` (`…\\libs`), but the DLL it
+The wrapper links the import library in `sys.base_prefix\\libs`, but the DLL it
 then imports by name lives beside the interpreter (`sys.base_prefix`), and
 Windows has no rpath: the loader searches the application directory, the system
 directories and `PATH`, so a wrapper built against a virtual-environment or
@@ -1141,13 +1142,32 @@ function _python_executable_on_path(snapshot::BuildEnvSnapshot)
     return ""
 end
 
-# The library directory `exe` itself reports: its framework prefix on macOS
-# (see `python_library_dir` for why that comes first), else its `sysconfig`
-# `LIBDIR`. "" when it reports neither or cannot be run.
-function _python_library_dir_of(snapshot::BuildEnvSnapshot, exe::AbstractString)
-    if Sys.isapple()
+# PyO3 uses the base interpreter's import libraries on Windows. The adjacent
+# Lib directory is the standard library and cannot satisfy the linker.
+function _windows_import_dir(prefix::AbstractString)
+    isempty(prefix) && return ""
+    libs = joinpath(prefix, "libs")
+    return isdir(libs) ? String(libs) : ""
+end
+
+# Only a Python found on PATH can be paired with python3-config on PATH.
+function _python_library_dir_of(snapshot::BuildEnvSnapshot, exe::AbstractString;
+                                from_path::Bool = false)
+    if Sys.iswindows()
+        prefix = try
+            cmd = `$exe -c "import sys; print(sys.base_prefix)"`
+            strip(read(snapshot_cmd(snapshot, cmd), String))
+        catch
+            return ""
+        end
+        return _windows_import_dir(prefix)
+    elseif Sys.isapple()
         prefix = _python_framework_prefix(snapshot, exe)
         isempty(prefix) || return prefix
+    end
+    if from_path
+        dir = _python_config_libdir(snapshot)
+        isempty(dir) || return dir
     end
     return _python_sysconfig_libdir(snapshot, exe)
 end
@@ -1168,16 +1188,16 @@ end
 # CondaPkg is not a dependency of RustCall; it is used only when the user's
 # session already loaded it (PythonCall), in which case its environment holds
 # the interpreter the wrapper should link against — every part of the answer.
-# `nothing` when CondaPkg is not loaded or its environment has no `lib`.
+# `nothing` when CondaPkg is absent or its library directory is missing.
 function _condapkg_link_source(snapshot::BuildEnvSnapshot)
     for (id, mod) in Base.loaded_modules
         id.name == "CondaPkg" || continue
         try
             env = String(Base.invokelatest(getfield(mod, :envdir)))
-            dir = joinpath(env, "lib")
-            isdir(dir) || break
             exe = Sys.iswindows() ? joinpath(env, "python.exe") : joinpath(env, "bin", "python")
             interpreter = isfile(exe) ? exe : ""
+            dir = Sys.iswindows() ? _windows_import_dir(env) : joinpath(env, "lib")
+            !isempty(dir) && isdir(dir) || break
             return (dir, interpreter, _python_interpreter_fingerprint(snapshot, interpreter))
         catch
         end

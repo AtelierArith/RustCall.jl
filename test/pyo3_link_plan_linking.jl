@@ -60,6 +60,28 @@
                   RustCall.PyO3LinkPlan(:python_free, String[], "", "test")) == ""
     end
 
+    @testset "a Windows interpreter supplies its own import library directory" begin
+        # On Windows PyO3 links from the base interpreter's libs, including
+        # when PYO3_PYTHON points to a venv without its own import libraries.
+        mktempdir() do prefix
+            @test RustCall._windows_import_dir(prefix) == ""
+            mkdir(joinpath(prefix, "Lib"))
+            @test RustCall._windows_import_dir(prefix) == ""
+            libs = mkdir(joinpath(prefix, "libs"))
+            @test RustCall._windows_import_dir(prefix) == libs
+            @test RustCall._windows_import_dir("") == ""
+        end
+        if Sys.iswindows()
+            exe = RustCall._python_executable_on_path()
+            if !isempty(exe)
+                prefix = strip(read(`$exe -c "import sys; print(sys.base_prefix)"`, String))
+                snapshot = RustCall.BuildEnvSnapshot()
+                dir = RustCall._python_library_dir_of(snapshot, exe)
+                @test dir == RustCall._windows_import_dir(prefix)
+            end
+        end
+    end
+
     @testset "the runtime DLL travels with the plan on Windows (#307 review)" begin
         # Windows has no rpath and the wrapper imports `python3xy.dll` by name,
         # a file beside the interpreter rather than in the `libs` directory it

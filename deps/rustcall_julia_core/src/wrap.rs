@@ -335,7 +335,8 @@ fn render(krate: &Ident, items: TokenStream2, uses_user_crate: bool) -> String {
 /// as written and tested in this crate. Both are looked up at run time,
 /// so an older Python, a process without Julia, or a caller outside any task's
 /// stack gets plain `attach`.
-/// Windows has no lookup here yet and always gets plain `attach`.
+/// CPython 3.14.0 lacks that API and can abort the process on a stack
+/// switch. Reject it before the first dispatcher call (#548).
 fn python_attach_items() -> TokenStream2 {
     // The bookkeeping is a file of its own, tested in this crate (#546, #547);
     // its tests stay behind.
@@ -346,6 +347,8 @@ fn python_attach_items() -> TokenStream2 {
             a.path().is_ident("cfg") && a.to_token_stream().to_string().contains("test")
         }))
     });
+    let symbols: syn::File = syn::parse_str(include_str!("python_stack_symbols.rs"))
+        .expect("src/python_stack_symbols.rs is valid Rust");
     quote! {
         fn __rustcall_attach<F, R>(f: F) -> R
         where
@@ -363,9 +366,27 @@ fn python_attach_items() -> TokenStream2 {
                 #(#logic)*
             }
 
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            pub(super) fn initialize() {
+                // Py_GetVersion is available before Python is initialized.
+                // Check the linked runtime even for PYO3_CONFIG_FILE builds
+                // where no interpreter was available to query at build time.
+                static SUPPORTED: ::std::sync::OnceLock<bool> = ::std::sync::OnceLock::new();
+                let supported = SUPPORTED.get_or_init(|| unsafe {
+                    let version = ::rustcall_pyo3::ffi::Py_GetVersion();
+                    !version.is_null()
+                        && logic::supports_dispatch(::std::ffi::CStr::from_ptr(version).to_bytes())
+                });
+                assert!(*supported, "CPython 3.14.0 cannot switch Julia task stacks safely. Set PYO3_PYTHON to CPython 3.14.1 or later, or 3.13, and rebuild the wrapper.");
+                ::rustcall_pyo3::Python::initialize();
+            }
+
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             mod imp {
-                use ::std::ffi::{c_char, c_int, c_void};
+                use ::std::ffi::{c_char, c_void};
+
+                mod symbols {
+                    #symbols
+                }
 
                 use super::logic::{ResetStackProtection, SetStackProtection};
 
@@ -385,68 +406,23 @@ fn python_attach_items() -> TokenStream2 {
                     active_task_stack: ActiveTaskStack,
                 }
 
-                #[repr(C)]
-                struct DlInfo {
-                    dli_fname: *const c_char,
-                    dli_fbase: *mut c_void,
-                    dli_sname: *const c_char,
-                    dli_saddr: *mut c_void,
-                }
-
-                extern "C" {
-                    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-                    fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
-                    fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
-                }
-
-                const RTLD_LAZY: c_int = 1;
-                #[cfg(target_os = "linux")]
-                const RTLD_NOLOAD: c_int = 4;
-                #[cfg(target_os = "macos")]
-                const RTLD_NOLOAD: c_int = 0x10;
-                #[cfg(target_os = "linux")]
-                const RTLD_DEFAULT: *mut c_void = ::std::ptr::null_mut();
-                #[cfg(target_os = "macos")]
-                const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-
                 fn resolve() -> ::std::option::Option<Api> {
                     unsafe {
-                        // Julia's runtime is in the global scope of the process
-                        // that loaded this library.
-                        let current_task = dlsym(RTLD_DEFAULT, c"jl_get_current_task".as_ptr());
-                        let active_task_stack =
-                            dlsym(RTLD_DEFAULT, c"jl_active_task_stack".as_ptr());
-                        // libpython is this library's own dependency, loaded
-                        // locally with it: find it from a symbol it defines.
-                        let mut info = DlInfo {
-                            dli_fname: ::std::ptr::null(),
-                            dli_fbase: ::std::ptr::null_mut(),
-                            dli_sname: ::std::ptr::null(),
-                            dli_saddr: ::std::ptr::null_mut(),
-                        };
+                        // On Windows an imported function pointer can point
+                        // into the wrapper's import thunk. Py_GetVersion
+                        // returns static storage inside the linked Python DLL.
+                        #[cfg(target_os = "windows")]
+                        let anchor = ::rustcall_pyo3::ffi::Py_GetVersion().cast::<c_void>();
+                        #[cfg(not(target_os = "windows"))]
                         let anchor = ::rustcall_pyo3::ffi::Py_IsInitialized as *const c_void;
-                        if current_task.is_null()
-                            || active_task_stack.is_null()
-                            || dladdr(anchor, &mut info) == 0
-                            || info.dli_fname.is_null()
-                        {
-                            return None;
-                        }
-                        let python = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
-                        if python.is_null() {
-                            return None;
-                        }
-                        let set_stack_protection = dlsym(
-                            python,
-                            c"PyUnstable_ThreadState_SetStackProtection".as_ptr(),
-                        );
-                        let reset_stack_protection = dlsym(
-                            python,
-                            c"PyUnstable_ThreadState_ResetStackProtection".as_ptr(),
-                        );
-                        if set_stack_protection.is_null() || reset_stack_protection.is_null() {
-                            return None;
-                        }
+                        let symbols::Symbols {
+                            current_task,
+                            active_task_stack,
+                            set_stack_protection,
+                            reset_stack_protection,
+                        } = symbols::resolve(anchor)?;
+                        // All four non-null exports have the signatures
+                        // declared by Julia and CPython respectively.
                         Some(Api {
                             set_stack_protection: ::std::mem::transmute::<
                                 *mut c_void,
@@ -507,7 +483,7 @@ fn python_attach_items() -> TokenStream2 {
                 }
             }
 
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             mod imp {
                 pub fn fit_current_stack() -> ::std::option::Option<()> {
                     None
@@ -707,7 +683,7 @@ fn python_dispatch_helper(
     let extract_type = python_extract_type(entry)?;
     let attached = quote! {
         use ::rustcall_pyo3::types::{PyAnyMethods as _, PyDictMethods as _};
-        ::rustcall_pyo3::Python::initialize();
+        crate::__rustcall_python_stack::initialize();
         crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<#extract_type> {
             let rustcall_callable = ::rustcall_pyo3::wrap_pyfunction!(#target, py)?;
             #invoke.extract::<#extract_type>()
@@ -1182,7 +1158,7 @@ fn python_field_wrappers(
         out.extend(quote! {
             fn #helper(ptr: *mut #handle) -> #ty {
                 use ::rustcall_pyo3::types::PyAnyMethods as _;
-                ::rustcall_pyo3::Python::initialize();
+                crate::__rustcall_python_stack::initialize();
                 crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<#ty> {
                     #drain(py);
                     assert!(!ptr.is_null(), "null Python-owned class handle");
@@ -1261,7 +1237,7 @@ fn python_field_wrappers(
         out.extend(quote! {
             fn #helper(ptr: *mut #handle, value: #ty) {
                 use ::rustcall_pyo3::types::PyAnyMethods as _;
-                ::rustcall_pyo3::Python::initialize();
+                crate::__rustcall_python_stack::initialize();
                 crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<()> {
                     #drain(py);
                     assert!(!ptr.is_null(), "null Python-owned class handle");
@@ -1358,7 +1334,7 @@ fn python_method_wrapper(
     if entry.is_constructor {
         let attached = quote! {
             use ::rustcall_pyo3::types::{PyAnyMethods as _, PyDictMethods as _};
-            ::rustcall_pyo3::Python::initialize();
+            crate::__rustcall_python_stack::initialize();
             #start_drain();
             crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<*mut #handle> {
                 #drain(py);
@@ -1455,7 +1431,7 @@ fn python_method_wrapper(
     if entry.returns_boxed_struct {
         let attached = quote! {
             use ::rustcall_pyo3::types::{PyAnyMethods as _, PyDictMethods as _};
-            ::rustcall_pyo3::Python::initialize();
+            crate::__rustcall_python_stack::initialize();
             #start_drain();
             crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<*mut #handle> {
                 #drain(py);
@@ -1541,7 +1517,7 @@ fn python_method_wrapper(
         };
         quote! {
             use ::rustcall_pyo3::types::PyAnyMethods as _;
-            ::rustcall_pyo3::Python::initialize();
+            crate::__rustcall_python_stack::initialize();
             crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<#extract_type> {
                 #drain(py);
                 assert!(!ptr.is_null(), "null Python-owned class handle");
@@ -1565,7 +1541,7 @@ fn python_method_wrapper(
         };
         quote! {
             use ::rustcall_pyo3::types::PyAnyMethods as _;
-            ::rustcall_pyo3::Python::initialize();
+            crate::__rustcall_python_stack::initialize();
             crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<()> {
                 #drain(py);
                 assert!(!ptr.is_null(), "null Python-owned class handle");
@@ -1576,7 +1552,7 @@ fn python_method_wrapper(
     } else {
         quote! {
             use ::rustcall_pyo3::types::{PyAnyMethods as _, PyDictMethods as _};
-            ::rustcall_pyo3::Python::initialize();
+            crate::__rustcall_python_stack::initialize();
             crate::__rustcall_attach(|py| -> ::rustcall_pyo3::PyResult<#extract_type> {
                 #drain(py);
                 #call_setup

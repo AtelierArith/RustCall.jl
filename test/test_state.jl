@@ -729,19 +729,23 @@ end
     # StateView operations take the state lock themselves.  This is a small
     # deterministic stress of the same access path used by compile/load state;
     # the 4-thread CI job runs the heavier hot-reload and FFI stress suites too.
-    tasks = Task[]
-    for worker in 1:8
-        push!(tasks, Threads.@spawn begin
-            for iteration in 1:100
+    # Test on the parent task. Julia 1.12 does not include assertions made by
+    # spawned tasks in this testset's counts. Each worker owns a column.
+    observed = Matrix{Bool}(undef, 100, 8)
+    @sync for worker in axes(observed, 2)
+        Threads.@spawn begin
+            for iteration in axes(observed, 1)
                 name = "state_$(worker)_$(iteration)"
                 RustCall.RUST_LIBRARIES[name] =
                     (C_NULL, Dict{String, Ptr{Cvoid}}())
-                @test haskey(RustCall.RUST_LIBRARIES, name)
+                observed[iteration, worker] = haskey(RustCall.RUST_LIBRARIES, name)
                 delete!(RustCall.RUST_LIBRARIES, name)
             end
-        end)
+        end
     end
-    foreach(wait, tasks)
+    for index in CartesianIndices(observed)
+        @test observed[index]
+    end
     @test !any(startswith(String(name), "state_") for name in keys(RustCall.RUST_LIBRARIES))
 end
 
