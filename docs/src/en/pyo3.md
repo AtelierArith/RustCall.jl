@@ -886,10 +886,11 @@ plan.reason                      # why this mode was chosen
 
 A `:link_libpython` wrapper is only as portable as the Python it links. The
 build needs a library directory that holds something **linkable**:
-`libpython3.x.so` on Linux, `libpython3.x.dylib` or — for a framework Python —
-the `Python3.framework` bundle on macOS (the directory is then the framework
-prefix, `PYTHONFRAMEWORKPREFIX`), and the import library `python3xy.lib` on
-Windows; RustCall adds that directory as `-L` and, on Unix, as an rpath. On
+`libpython3.x.so` on Linux, `libpython3.x.dylib` or a Python framework on
+macOS, and the import library `python3xy.lib` on Windows. For a framework
+build, use `PYTHONFRAMEWORKPREFIX`, the parent of `Python.framework`
+(Homebrew) or `Python3.framework` (Xcode).
+RustCall adds that directory as `-L` and, on Unix, as an rpath. On
 Windows the runtime `python3xy.dll` is a separate concern: it lives beside the
 interpreter, not in the import-library directory, and the generated module
 preloads it before the wrapper (see "Which Python" below). Where the directory
@@ -915,9 +916,9 @@ The same requirement shapes RustCall's own test suite. The testsets that build
 and load a `:link_libpython` wrapper — in `test/test_pyo3_wrapper.jl` and the
 PyO3 cross-module case in `test/test_module_symbols.jl` — use one shared
 prerequisite helper. It checks the resolved plan and then checks for a
-linkable library in the selected directory (`libpython3.x.so`,
-`libpython3.x.dylib` or `Python3.framework`, or `python3xy.lib`). It logs an
-informative `skipping` message only when that prerequisite is absent. Once the
+library file in the selected directory. For a framework it looks for the
+binary at the top level or under `Versions/<version>`. The helper logs a
+`skipping` message only when that prerequisite is absent. Once the
 directory is linkable, wrapper generation, Cargo, compiler, loading, and calls
 are hard failures; a wrapper regression cannot become a skip. The Ubuntu CI
 jobs have a linkable Python and run these testsets in full.

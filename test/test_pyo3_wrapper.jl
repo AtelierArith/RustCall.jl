@@ -136,6 +136,34 @@ const PYO3_MIXED_CRATE = joinpath(@__DIR__, "fixtures", "sample_crate_pyo3_mixed
         @test occursin("pub const PYERR_CODE: i32 = 1;", rust)
     end
 
+    @testset "the wrapper prerequisite looks for a library file (#336)" begin
+        for name in ("Python", "Python3")
+            mktempdir() do dir
+                bundle = joinpath(dir, name * ".framework")
+                version = mkpath(joinpath(bundle, "Versions", "3.15"))
+                @test !_has_python_framework(dir)
+                touch(joinpath(version, name))
+                @test _has_python_framework(dir)
+                if Sys.isapple()
+                    @test _linkable_python_library(dir)
+                end
+                rm(joinpath(version, name))
+                touch(joinpath(bundle, name))
+                @test _has_python_framework(dir)
+            end
+        end
+
+        mktempdir() do dir
+            name = Sys.iswindows() ? "python315.lib" :
+                   Sys.isapple() ? "libpython3.15.dylib" : "libpython3.15.so"
+            path = mkdir(joinpath(dir, name))
+            @test !_linkable_python_library(dir)
+            rm(path)
+            touch(path)
+            @test _linkable_python_library(dir) == (Sys.iswindows() || Sys.islinux() || Sys.isapple())
+        end
+    end
+
     @testset "a linkable Python does not hide wrapper build failures (#336)" begin
         plan = RustCall.pyo3_link_plan(PYO3_ONLY_CRATE)
         if plan.mode !== :link_libpython || !_linkable_python_library(plan.rpath)

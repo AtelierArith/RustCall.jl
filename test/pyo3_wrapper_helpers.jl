@@ -1,17 +1,33 @@
+# Xcode ships Python3.framework. Homebrew uses Python.framework and can
+# omit both the top-level binary link and the Versions/Current link.
+function _has_python_framework(dir)
+    for name in ("Python", "Python3")
+        bundle = joinpath(dir, name * ".framework")
+        isfile(joinpath(bundle, name)) && return true
+        versions = joinpath(bundle, "Versions")
+        isdir(versions) || continue
+        any(v -> isfile(joinpath(v, name)), readdir(versions; join = true)) && return true
+    end
+    return false
+end
+
 # Shared by the PyO3 wrapper test files. A link-plan mode is not enough to
 # decide whether a wrapper can be built: the interpreter directory may exist
 # while its development package (and therefore the linkable library) does not.
 function _linkable_python_library(dir::AbstractString)
     isempty(dir) && return false
     isdir(dir) || return false
-    names = readdir(dir)
+    function has_library(prefix, suffix)
+        return any(readdir(dir)) do name
+            startswith(name, prefix) && endswith(name, suffix) && isfile(joinpath(dir, name))
+        end
+    end
     if Sys.islinux()
-        return any(name -> startswith(name, "libpython") && endswith(name, ".so"), names)
+        return has_library("libpython", ".so")
     elseif Sys.isapple()
-        return any(name -> startswith(name, "libpython") && endswith(name, ".dylib"), names) ||
-               isdir(joinpath(dir, "Python3.framework"))
+        return has_library("libpython", ".dylib") || _has_python_framework(dir)
     elseif Sys.iswindows()
-        return any(name -> startswith(name, "python3") && endswith(name, ".lib"), names)
+        return has_library("python3", ".lib")
     end
     return false
 end
