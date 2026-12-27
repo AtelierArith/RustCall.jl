@@ -6,6 +6,10 @@ include(joinpath(@__DIR__, "..", "docs", "i18n.jl"))
     mktempdir() do root
         src = joinpath(root, "src")
         mkpath(joinpath(src, "en", "reference"))
+        mkpath(joinpath(src, "en", "assets"))
+        switcher = joinpath("assets", "language-switcher.js")
+        original = read(joinpath(@__DIR__, "..", "docs", "src", "en", switcher), String)
+        write(joinpath(src, "en", switcher), original)
         mkpath(joinpath(src, "ja"))
         write(joinpath(src, "en", "index.md"), "# English home\n")
         write(joinpath(src, "ja", "index.md"), "# 日本語\n")
@@ -19,8 +23,9 @@ include(joinpath(@__DIR__, "..", "docs", "i18n.jl"))
             @test !occursin("未翻訳：英語原文", home)
             @test occursin("未翻訳：英語原文", api) == (lang == "ja")
             @test occursin("```@autodocs", api)
-            @test occursin("language-en", home)
-            @test occursin("language-ja", api)
+            @test read(joinpath(dest, switcher), String) == original
+            @test !occursin("<script>", home)
+            @test !occursin("<script>", api)
         end
         @test read(joinpath(src, "en", "index.md"), String) == "# English home\n"
         mkpath(joinpath(src, "ja", "reference"))

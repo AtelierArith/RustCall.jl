@@ -22,6 +22,7 @@ Pages = [joinpath("src", "RustCall.jl"), joinpath("src", "loading", "state.jl")]
 
 ## [ページ一覧](@id Pages)
 
+- [ネイティブツール](reference/native_tools.md)では、ヘルパーライブラリと抽出器のビルド先、検索順序、抽出器の識別方法を説明します。
 - [成果物の識別とキャッシュ](reference/artifacts.md)：`ArtifactId` / `artifact_key` による一元的な識別と Scratch.jl の保存領域（`artifact_id.jl`、`cache.jl`）。
 - [FFI の型契約](reference/ffi_contract.md)：全経路が参照する Rust ↔ Julia の型表と変換層（`ffi_contract.jl`、`typetranslation.jl`）。
 - [利用者向けの入口](reference/compilation.md)：`rust"""..."""` と `@rust`（`ruststr.jl`、`rust_call_expansion.jl`、`rustmacro.jl`）。

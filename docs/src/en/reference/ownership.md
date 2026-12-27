@@ -28,7 +28,7 @@ Modules = [RustCall]
 Pages = [joinpath("src", "ffi", "numeric_buffer.jl")]
 ```
 
-## `#[julia]` structs (`src/ffi/structs.jl`)
+## [`#[julia]` structs (`src/ffi/structs.jl`)](@id [julia]-structs-(src/ffi/structs.jl))
 
 ```@autodocs
 Modules = [RustCall]

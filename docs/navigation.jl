@@ -24,6 +24,7 @@ const EN_PAGES = [
     "Reference" => [
         "API Reference" => [
             "Overview" => "api.md",
+            "Native tools" => "reference/native_tools.md",
             "Artifact identity and caching" => "reference/artifacts.md",
             "The FFI type contract" => "reference/ffi_contract.md",
             "Front doors" => "reference/compilation.md",

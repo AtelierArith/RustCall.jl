@@ -410,5 +410,4 @@ Rust frames, and a Julia exception must not unwind through them. The wrapper's
 trampoline catches it, returns a zero sentinel to Rust, and the wrapper
 re-raises the exception — the same object — after the Rust call has returned;
 a panic Rust raised on the sentinel is consumed as a consequence, not reported.
-The rules and an example are in the
-[type contract](type_contract.md#callbacks-passing-a-julia-function-to-rust).
+See the [callback guide](callbacks.md) for the rules and an example.

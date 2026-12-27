@@ -28,14 +28,20 @@ mktempdir() do staging
                 prettyurls = get(ENV, "CI", nothing) == "true",
                 canonical = "https://atelierarith.github.io/RustCall.jl/$(lang)/stable/",
                 edit_link = nothing, # Staged pages have no repository source path.
-                assets = String[],
+                # Keep the language controls out of Documenter's search index.
+                assets = ["assets/language-switcher.js"],
                 size_threshold = 200 * 2^10,
                 size_threshold_warn = 150 * 2^10,
             ),
-            warnonly = [:missing_docs],
+            checkdocs = :all,
             pages = lang == "ja" ? japanese_navigation(EN_PAGES) : EN_PAGES,
         )
     end
+end
+
+# Check the generated fragment IDs and search index before either deployment.
+if get(ENV, "RUSTCALL_CHECK_DOC_LINKS", "") == "true"
+    run(`python3 $(joinpath(@__DIR__, "check_links.py"))`)
 end
 
 # Each language owns its version selector and PR previews. Deploy sequentially.
