@@ -2,182 +2,30 @@
 
 using RustCall
 using Test
-using Libdl
-
-# Helper function to check if Vec functions are available in the Rust helpers library
-function is_vec_helpers_available()
-    if !RustCall.is_rust_helpers_available()
-        return false
-    end
-    lib = RustCall.get_rust_helpers_lib()
-    if lib === nothing
-        return false
-    end
-    # Check if the vec function exists
-    try
-        Libdl.dlsym(lib, :rust_vec_new_from_array_i32)
-        return true
-    catch
-        return false
-    end
-end
 
 @testset "Array and Collection Types" begin
-    @testset "RustVec Indexing" begin
-        # Create a RustVec with dummy pointer for testing
-        # Note: This only tests Julia-side indexing logic, not actual Rust memory
-        if !RustCall.is_rust_helpers_available()
-            # Test with dummy pointer (will only test bounds checking and logic)
-            # We can't actually read/write memory without Rust helpers
-            vec = RustCall.RustVec{Int32}(Ptr{Cvoid}(UInt(0x1000)), UInt(5), UInt(10))
-
-            @test length(vec) == 5
-            @test !vec.dropped
-
-            # Test bounds checking
-            @test_throws BoundsError vec[0]
-            @test_throws BoundsError vec[6]
-            @test_throws BoundsError vec[-1]
-
-            # Test dropped vector
-            RustCall.drop!(vec)
-            @test_throws ErrorException vec[1]
-            @test_throws ErrorException vec[1] = 42
-        else
-            # When Rust helpers are available, we could test actual memory operations
-            # For now, we'll skip these tests
-            @test true  # Placeholder
+    @testset "Iterator and conversion interfaces" begin
+        for V in (RustCall.RustVec{Int32}, RustCall.RustSlice{Int32})
+            @test Base.IteratorSize(V) == Base.HasLength()
+            @test Base.IteratorEltype(V) == Base.HasEltype()
+            @test eltype(V) == Int32
+            @test hasmethod(iterate, Tuple{V})
+            @test hasmethod(iterate, Tuple{V, Int})
         end
+        @test hasmethod(Vector, Tuple{RustCall.RustVec{Int32}})
+        @test hasmethod(collect, Tuple{RustCall.RustVec{Int32}})
     end
 
-    @testset "RustSlice Indexing" begin
-        # Create a RustSlice with dummy pointer
-        slice = RustCall.RustSlice{Int32}(Ptr{Int32}(UInt(0x2000)), UInt(5))
-
-        @test length(slice) == 5
-
-        # Test bounds checking
-        @test_throws BoundsError slice[0]
-        @test_throws BoundsError slice[6]
-        @test_throws BoundsError slice[-1]
-    end
-
-    @testset "RustVec Iterator" begin
-        if !RustCall.is_rust_helpers_available()
-            # Test iterator interface (without actual memory access)
-            vec = RustCall.RustVec{Int32}(Ptr{Cvoid}(UInt(0x1000)), UInt(3), UInt(10))
-
-            # Test iterator traits
-            @test Base.IteratorSize(RustCall.RustVec{Int32}) == Base.HasLength()
-            @test Base.IteratorEltype(RustCall.RustVec{Int32}) == Base.HasEltype()
-            @test Base.eltype(RustCall.RustVec{Int32}) == Int32
-
-            # Test iterate function exists
-            @test hasmethod(Base.iterate, Tuple{RustCall.RustVec{Int32}})
-            @test hasmethod(Base.iterate, Tuple{RustCall.RustVec{Int32}, Int})
-        else
-            @test true  # Placeholder
-        end
-    end
-
-    @testset "RustSlice Iterator" begin
-        slice = RustCall.RustSlice{Int32}(Ptr{Int32}(UInt(0x2000)), UInt(3))
-
-        # Test iterator traits
-        @test Base.IteratorSize(RustCall.RustSlice{Int32}) == Base.HasLength()
-        @test Base.IteratorEltype(RustCall.RustSlice{Int32}) == Base.HasEltype()
-        @test Base.eltype(RustCall.RustSlice{Int32}) == Int32
-
-        # Test iterate function exists
-        @test hasmethod(Base.iterate, Tuple{RustCall.RustSlice{Int32}})
-        @test hasmethod(Base.iterate, Tuple{RustCall.RustSlice{Int32}, Int})
-    end
-
-    @testset "RustVec to Vector Conversion" begin
-        if !RustCall.is_rust_helpers_available()
-            # Test conversion function exists
-            vec = RustCall.RustVec{Int32}(Ptr{Cvoid}(UInt(0x1000)), UInt(5), UInt(10))
-
-            # Test that Vector() and collect() functions exist
-            @test hasmethod(Base.Vector, Tuple{RustCall.RustVec{Int32}})
-            @test hasmethod(Base.collect, Tuple{RustCall.RustVec{Int32}})
-
-            # Test that conversion fails gracefully for dropped vector
-            RustCall.drop!(vec)
-            @test_throws ErrorException Vector(vec)
-            @test_throws ErrorException collect(vec)
-        else
-            @test true  # Placeholder
-        end
-    end
-
-    @testset "Vector to RustVec Conversion" begin
-        # Test that generic constructor exists (RustVec(v::Vector{T}) where T)
-        @test hasmethod(RustCall.RustVec, Tuple{Vector{Int32}})
-        @test hasmethod(RustCall.RustVec, Tuple{Vector{Int64}})
-        @test hasmethod(RustCall.RustVec, Tuple{Vector{Float32}})
-        @test hasmethod(RustCall.RustVec, Tuple{Vector{Float64}})
-
-        # Test that it requires Rust helpers library
-        if !RustCall.is_rust_helpers_available()
-            julia_vec = Int32[1, 2, 3, 4, 5]
-            @test_throws ErrorException RustCall.RustVec(julia_vec)
-        elseif !is_vec_helpers_available()
-            # Library loaded but Vec functions not available - need rebuild
-            @warn "Rust helpers library loaded but Vec functions not available. Rebuild with: Pkg.build(\"RustCall\")"
-            @test true  # Placeholder to pass
-        else
-            # When Rust helpers and Vec functions are available, test actual conversion
-            @testset "RustVec from Vector{Int32}" begin
-                julia_vec = Int32[1, 2, 3, 4, 5]
-                rust_vec = RustCall.RustVec(julia_vec)
-
-                @test length(rust_vec) == 5
-                @test !rust_vec.dropped
-                @test rust_vec.ptr != C_NULL
-
-                # Test that we can access elements
-                @test rust_vec[1] == 1
-                @test rust_vec[5] == 5
-
-                # Test conversion back to Julia
-                back_to_julia = Vector(rust_vec)
-                @test back_to_julia == julia_vec
-
-                # Clean up
-                RustCall.drop!(rust_vec)
-                @test rust_vec.dropped
-            end
-
-            @testset "RustVec from Vector{Int64}" begin
-                julia_vec = Int64[10, 20, 30]
-                rust_vec = RustCall.RustVec(julia_vec)
-
-                @test length(rust_vec) == 3
-                @test rust_vec[1] == 10
-                @test rust_vec[3] == 30
-
-                RustCall.drop!(rust_vec)
-            end
-
-            @testset "RustVec from Vector{Float32}" begin
-                julia_vec = Float32[1.5f0, 2.5f0, 3.5f0]
-                rust_vec = RustCall.RustVec(julia_vec)
-
-                @test length(rust_vec) == 3
-                @test rust_vec[1] ≈ 1.5f0
-
-                RustCall.drop!(rust_vec)
-            end
-
-            @testset "RustVec from Vector{Float64}" begin
-                julia_vec = [1.5, 2.5, 3.5]
-                rust_vec = RustCall.RustVec(julia_vec)
-
-                @test length(rust_vec) == 3
-                @test rust_vec[1] ≈ 1.5
-
-                RustCall.drop!(rust_vec)
+    @testset "RustSlice indexing and iteration" begin
+        data = Int32[1, 2, 3, 4, 5]
+        GC.@preserve data begin
+            slice = RustCall.RustSlice{Int32}(pointer(data), UInt(length(data)))
+            @test length(slice) == 5
+            @test slice[1] == 1
+            @test slice[5] == 5
+            @test collect(slice) == data
+            for i in (-1, 0, 6)
+                @test_throws BoundsError slice[i]
             end
         end
     end
@@ -202,9 +50,74 @@ end
         @test hasmethod(RustCall.RustVec, Tuple{Vector{Float64}})
     end
 
-    # Full integration tests when Rust helpers library is available
-    if RustCall.is_rust_helpers_available() && is_vec_helpers_available()
+    if !RustCall.is_rust_helpers_available()
+        @test_throws ErrorException RustCall.RustVec(Int32[1, 2, 3])
+    else
         @testset "RustVec Full Integration" begin
+            @testset "Empty RustVec{$T}" for T in (Int32, Int64, Float32, Float64)
+                vec = RustCall.RustVec(T[])
+                try
+                    @test RustCall.is_valid(vec)
+                    @test !RustCall.is_dropped(vec)
+                    @test isempty(vec)
+                    @test iterate(vec) === nothing
+                    @test Vector(vec) == T[]
+                    @test collect(vec) == T[]
+                    @test RustCall.to_julia_vector(vec) == T[]
+                    dest = T[7]
+                    @test RustCall.copy_to_julia!(vec, dest) == 0
+                    @test dest == T[7]
+                    @test_throws BoundsError vec[1]
+                    @test_throws BoundsError vec[1] = T(2)
+                    @test_throws BoundsError RustCall.rust_vec_get(vec, 0)
+                    @test_throws BoundsError RustCall.rust_vec_set!(vec, 0, T(2))
+                    @test push!(vec, T(42)) === vec
+                    @test vec[1] == T(42)
+                    @test RustCall.copy_to_julia!(vec, T[]) == 0
+                    @test RustCall.to_julia_vector(vec) == T[42]
+                finally
+                    RustCall.drop!(vec)
+                end
+                @test RustCall.is_dropped(vec)
+                @test !RustCall.is_valid(vec)
+                @test_throws ErrorException push!(vec, T(9))
+
+                empty_vec = RustCall.create_rust_vec(T[])
+                RustCall.drop!(empty_vec)
+                @test RustCall.is_dropped(empty_vec)
+                @test_throws ErrorException Vector(empty_vec)
+                @test_throws ErrorException iterate(empty_vec)
+            end
+
+            @testset "Vector to RustVec{$T} round trip" for T in (Int32, Int64, Float32, Float64)
+                input = T[1, 2, 3, 4, 5]
+                vec = RustCall.RustVec(input)
+                try
+                    @test RustCall.is_valid(vec)
+                    @test length(vec) == 5
+                    @test vec[1] == 1 && vec[5] == 5
+                    @test Vector(vec) == input
+                    @test [v for v in vec] == input
+                    @test sum(vec) == sum(input)
+                    for i in (-1, 0, 6)
+                        @test_throws BoundsError vec[i]
+                        @test_throws BoundsError vec[i] = T(2)
+                    end
+                    vec[1] = T(9)
+                    @test input[1] == 1
+                    @test collect(vec) == T[9, 2, 3, 4, 5]
+                finally
+                    RustCall.drop!(vec)
+                end
+                @test_throws ErrorException vec[1]
+                @test_throws ErrorException vec[1] = T(42)
+                @test_throws ErrorException Vector(vec)
+                @test_throws ErrorException collect(vec)
+                @test_throws ErrorException iterate(vec)
+                @test_throws ErrorException iterate(vec, 2)
+                @test_throws ErrorException sum(vec)
+            end
+
             @testset "create_rust_vec" begin
                 # Int32
                 julia_vec = Int32[1, 2, 3, 4, 5]

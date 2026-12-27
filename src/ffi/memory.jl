@@ -535,8 +535,11 @@ _defer_ownership_drop!(x::RustVec, drop_sym::Symbol) =
 _ccall_ownership_drop(x::AbstractRustSmartPtr, fn_ptr::Ptr{Cvoid}) =
     ccall(fn_ptr, Cvoid, (Ptr{Cvoid},), x.ptr)
 
+# The descriptor borrows the allocation. Preserve its Julia owner for every call.
+_vec_descriptor(vec::RustVec) = CRustVec(vec.ptr, vec.len, vec.cap)
+
 _ccall_ownership_drop(x::RustVec, fn_ptr::Ptr{Cvoid}) =
-    ccall(fn_ptr, Cvoid, (CRustVec,), CRustVec(x.ptr, x.len, x.cap))
+    ccall(fn_ptr, Cvoid, (CRustVec,), _vec_descriptor(x))
 
 """
     drop!(x::AbstractRustOwned)
@@ -600,7 +603,7 @@ function clone(x::O) where {T, O <: AbstractRustRefCounted{T}}
     target = _ownership_drop_target(O, lib)
 
     fn_ptr = safe_dlsym(lib, _ownership_clone_symbol(O))
-    new_ptr = ccall(fn_ptr, Ptr{Cvoid}, (Ptr{Cvoid},), x.ptr)
+    new_ptr = GC.@preserve x ccall(fn_ptr, Ptr{Cvoid}, (Ptr{Cvoid},), x.ptr)
     return O(new_ptr, target)
 end
 
@@ -694,6 +697,7 @@ drop!(rust_vec)  # Clean up when done
 
 # Note
 The data is copied to Rust-managed memory. The original Julia array is not modified.
+An empty array creates a live, empty `RustVec` that can be copied or grown with `push!`.
 Remember to call `drop!(rust_vec)` when done to free Rust memory.
 
 See also: [`to_julia_vector`](@ref), [`drop!`](@ref)
@@ -701,11 +705,8 @@ See also: [`to_julia_vector`](@ref), [`drop!`](@ref)
 function create_rust_vec(v::Vector{T}) where T
     lib = require_rust_helpers("Create RustVec")
     target = _ownership_drop_target(RustVec{T}, lib)
-    data_ptr = pointer(v)
-    len = length(v)
-
     fn_ptr = safe_dlsym(lib, _rust_vec_new_symbol(T))
-    cvec = _ccall_vec_new(fn_ptr, data_ptr, len)
+    cvec = GC.@preserve v _ccall_vec_new(fn_ptr, pointer(v), length(v))
 
     return RustVec{T}(cvec.ptr, UInt(cvec.len), UInt(cvec.cap), target)
 end
@@ -754,10 +755,8 @@ function rust_vec_get(vec::RustVec{T}, index::Integer) where T
     end
 
     lib = require_rust_helpers("Reading a RustVec element")
-    cvec = CRustVec(vec.ptr, vec.len, vec.cap)
-
     fn_ptr = safe_dlsym(lib, _rust_vec_get_symbol(T))
-    return _ccall_vec_get(fn_ptr, cvec, index, T)
+    return GC.@preserve vec _ccall_vec_get(fn_ptr, _vec_descriptor(vec), index, T)
 end
 
 """
@@ -775,11 +774,9 @@ function rust_vec_set!(vec::RustVec{T}, index::Integer, value::T) where T
     end
 
     lib = require_rust_helpers("Writing a RustVec element")
-    cvec = CRustVec(vec.ptr, vec.len, vec.cap)
-
     fn_ptr = safe_dlsym(lib, _rust_vec_set_symbol(T))
-    result = _ccall_vec_set(fn_ptr, cvec, index, value)
-    return Bool(result != 0x00)
+    result = GC.@preserve vec _ccall_vec_set(fn_ptr, _vec_descriptor(vec), index, value)
+    return result != 0x00
 end
 
 # ============================================================================
@@ -798,10 +795,8 @@ function Base.push!(vec::RustVec{T}, value::T) where T
     end
 
     lib = require_rust_helpers("push! on a RustVec")
-    cvec = CRustVec(vec.ptr, vec.len, vec.cap)
-
     fn_ptr = safe_dlsym(lib, _rust_vec_push_symbol(T))
-    new_cvec = _ccall_vec_push(fn_ptr, cvec, value)
+    new_cvec = GC.@preserve vec _ccall_vec_push(fn_ptr, _vec_descriptor(vec), value)
 
     # Update vec in place
     vec.ptr = new_cvec.ptr
@@ -863,12 +858,11 @@ function copy_to_julia!(vec::RustVec{T}, dest::Vector{T}) where T
     end
 
     lib = require_rust_helpers("Copying a RustVec to a Julia Vector")
-    cvec = CRustVec(vec.ptr, vec.len, vec.cap)
-    dest_ptr = pointer(dest)
-    dest_len = length(dest)
-
     fn_ptr = safe_dlsym(lib, _rust_vec_copy_symbol(T))
-    return _ccall_vec_copy(fn_ptr, cvec, dest_ptr, dest_len)
+    return GC.@preserve vec dest begin
+        cvec = _vec_descriptor(vec)
+        _ccall_vec_copy(fn_ptr, cvec, pointer(dest), length(dest))
+    end
 end
 
 """
