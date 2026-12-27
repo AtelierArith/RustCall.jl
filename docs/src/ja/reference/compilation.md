@@ -16,3 +16,14 @@ Pages = [joinpath("src", "macros", "ruststr.jl")]
 Modules = [RustCall]
 Pages = [joinpath("src", "macros", "rustmacro.jl"), joinpath("src", "macros", "rust_call_expansion.jl")]
 ```
+
+## [プリコンパイルとモジュールの状態](@id Precompilation-and-module-state)
+
+[プリコンパイル](../precompilation.md)ではモジュールが所有するブロックを記録します。
+再読み込みでライブラリ名が変わっても `@rust` が同じ定義を選べるように、
+元のブロックの順序を保持します。
+
+```@autodocs
+Modules = [RustCall]
+Pages = [joinpath("src", "precompile.jl"), joinpath("src", "loading", "module_state.jl")]
+```

@@ -72,11 +72,11 @@ There are two, and they suit different crates.
 | | Native wrapper (the default) | Python host (`pyo3_host=true`) |
 |---|------------------------------|--------------------------------|
 | How it works | RustCall generates a second crate that calls the PyO3 crate's items as ordinary Rust and exports them through the C ABI | The crate is built as the Python extension it already is, imported with [PythonCall](https://github.com/JuliaPy/PythonCall.jl), and called through Python |
-| Python at run time | no interpreter is started | yes, PythonCall's interpreter |
+| Python at run time | Plain Rust calls need none. Python defaults and Python-owned classes use PyO3's interpreter. | PythonCall's interpreter |
 | Needs `using PythonCall` | no | yes |
 | Which items are reachable | `pub` items whose signatures do not involve Python objects | everything the crate's `#[pymodule]` registers, including private items and ones taking `Python<'_>`, numpy arrays or Python callables |
-| `PyResult` error text | one fixed sentence (there is no interpreter to render the Python exception) | the Python exception's own message |
-| Object lifetime | Julia's finalizer drops the Rust value | owned by Python |
+| `PyResult` error text | one fixed sentence for every native wrapper | the Python exception's own message |
+| Object lifetime | Julia's finalizer releases a boxed Rust value or a handle to a Python object | owned by Python |
 | Choose it when | the crate's API is plain Rust underneath: numbers, strings, its own structs | the crate is a "real" Python extension, written in terms of Python objects |
 
 If you are unsure, try the native wrapper first and look at what
@@ -104,14 +104,21 @@ What the machine needs depends on how the crate depends on pyo3:
 - If pyo3 is a mandatory dependency, the wrapper library has to link against
   libpython, so the build needs a Python installation that ships a linkable
   library (on Linux, the `python3-dev` package or a conda Python). Set
-  `PYO3_PYTHON` to choose the interpreter. No interpreter is *started*; the
-  library is only linked.
-- If the selected features include pyo3's `extension-module`, the crate can
+  `PYO3_PYTHON` to choose the interpreter. A plain Rust call needs only the link.
+- On Unix, if the selected features include pyo3's `extension-module`, the crate can
   only be loaded *by* Python. The native wrapper refuses, and the Python host
   is the way in.
 
 [The link plan](#The-link-plan) explains how RustCall decides between these and
 what to do when it refuses.
+
+!!! warning "Mixing PyO3 and PythonCall in one Julia process"
+    A native wrapper can initialize CPython when it evaluates Python defaults
+    or creates a Python-owned class, such as a class with `extends`. Importing
+    PythonCall afterwards can crash the process during initialization. Use
+    separate Julia processes for those wrappers and for the Python host.
+    Setting `PYO3_PYTHON` selects the interpreter for the build. It does not
+    isolate the two users of CPython.
 
 ### The Python host
 
@@ -204,8 +211,8 @@ What changes:
   the GIL and object lifetime are PythonCall's.
 * **`PyResult<T>` carries the real message.** It is still
   `RustResult{T, String}`, but the `Err` payload is the exception's own text —
-  the C-ABI path's `PYO3_OPAQUE_ERROR` exists only because *it* has no
-  interpreter to render a `PyErr` with.
+  the native wrapper always uses `PYO3_OPAQUE_ERROR` because it cannot
+  assume an interpreter is available to render a `PyErr`.
 * **Fields go through the Python object.** `#[pyo3(get, set)]` installs the
   descriptor inside the crate, so a private field of a private struct works.
 * **Python owns lifetime.** There is no generated `<Class>_free` and no
@@ -687,7 +694,7 @@ on a `PyErr` panics inside pyo3, and a panic crossing `extern "C"` aborts the
 process. Phase 2 therefore lowers it to an opaque error flag, and generated
 code must never format a `PyErr`.
 
-### `#[pyclass]` structs are opaque handles
+### [`#[pyclass]` structs are opaque handles](@id [pyclass]-structs-are-opaque-handles)
 
 RustCall does not depend on a `#[pyclass]` having `#[repr(C)]`. A plain class
 uses the fast native path: its wrapper boxes the Rust value and accesses it
@@ -819,7 +826,7 @@ under their own symbols (`rustcall_a__shared_0fn` / `rustcall_b__shared_0fn`),
 because the module path is part of every symbol (#300). The generated Julia
 module mirrors that: `bindings.a.shared_fn()` and `bindings.b.shared_fn()`.
 
-### `#[pymethods]` is matched crate-wide
+### [`#[pymethods]` is matched crate-wide](@id [pymethods]-is-matched-crate-wide)
 
 An inherent `impl C` is legal in any module that has `C` in scope, and in a
 multi-file crate the `#[pyclass]` and its `#[pymethods]` blocks routinely live

@@ -22,9 +22,17 @@ Navigation lives in `navigation.jl`; Japanese section labels are in `i18n.jl`.
 Keep corresponding filenames and heading IDs stable. Japanese headings use the
 English page's original IDs, retaining the three introductory pages' existing
 explicit IDs (`home`, `tutorial`, `troubleshooting`). Cross-references
-are resolved independently within each language. Language links preserve the
-version and page but clear the anchor because translated headings can differ.
+are resolved independently within each language. The shared language switcher
+in `src/en/assets/language-switcher.js` preserves the version, page, query
+and section. If a translation needs a different heading ID, add the pair to
+the switcher and run `node --test docs/test_language_switcher.js`.
 Source edit links are disabled because builds use staged sources.
+
+After a build, run `python3 docs/check_links.py` to check local links and
+search results against actual HTML IDs in both languages. CI sets
+`RUSTCALL_CHECK_DOC_LINKS=true` to run this check before deployment.
+Give headings that start with `#` an explicit `@id` so Documenter uses
+the same fragment in the HTML, permalink and search results.
 
 Deployment runs sequentially in one CI job, using `dirname = "en"` and `"ja"`.
 The options are shared in `deployment.jl`. Every build first runs

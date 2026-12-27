@@ -12,7 +12,7 @@ Modules = [RustCall]
 Pages = [joinpath("src", "macros", file) for file in ("generic_types.jl", "generics.jl")]
 ```
 
-## `#[julia]` functions (`src/macros/julia_functions.jl`)
+## [`#[julia]` functions (`src/macros/julia_functions.jl`)](@id [julia]-functions-(src/macros/julia_functions.jl))
 
 ### Strings in `#[julia]` functions
 

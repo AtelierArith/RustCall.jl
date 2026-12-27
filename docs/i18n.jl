@@ -11,22 +11,7 @@ function stage_language(src, dest, lang)
             fallback = lang != "en" && !isfile(translated)
             content = read(isfile(translated) ? translated : path, String)
             notice = fallback ? "!!! note \"未翻訳：英語原文\"\n    このページはまだ翻訳されていません。以下に同じバージョンの英語原文を掲載しています。\n\n" : ""
-            # A browser-relative link preserves version, preview, page and URL style.
-            switcher = """
-            ```@raw html
-            <nav aria-label="Language"><a class="language-en" lang="en">English</a> / <a class="language-ja" lang="ja">日本語</a></nav>
-            <script>
-            for (const lang of ['en', 'ja']) {
-                const url = new URL(location.href);
-                url.pathname = url.pathname.replace(/\\/(en|ja)\\//, '/' + lang + '/');
-                url.hash = '';
-                document.querySelector('.language-' + lang).href = url.href;
-            }
-            </script>
-            ```
-
-            """
-            write(path, switcher * notice * content)
+            write(path, notice * content)
         end
     end
     return dest
@@ -49,6 +34,7 @@ function japanese_navigation(pages)
         "Troubleshooting" => "トラブルシューティング",
         "Migrating from @irust" => "@irust からの移行",
         "Reference" => "リファレンス", "API Reference" => "API リファレンス",
+        "Native tools" => "ネイティブツール",
         "Overview" => "概要", "Artifact identity and caching" => "成果物の識別とキャッシュ",
         "The FFI type contract" => "FFI の型契約", "Front doors" => "利用者向けの入口",
         "Compiler and codegen" => "コンパイラとコード生成", "The FFI manifest" => "FFI マニフェスト",

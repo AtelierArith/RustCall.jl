@@ -25,6 +25,8 @@ snippet as a `#[julia]` function in `rust"""..."""` (see [Migrating from `@irust
 
 ## Pages
 
+- [Native tools](reference/native_tools.md) — where the helper library and
+  extractor are built, how RustCall finds them and what identifies the extractor.
 - [Artifact identity and caching](reference/artifacts.md) — `ArtifactId` and
   `artifact_key`, the one place an artifact is named, and the Scratch.jl cache
   that stores what it names (`artifact_id.jl`, `cache.jl`).

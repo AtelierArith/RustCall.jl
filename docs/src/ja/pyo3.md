@@ -55,11 +55,11 @@ impl Point {
 | | ネイティブラッパー（既定） | Python ホスト（`pyo3_host=true`） |
 |---|---------------------------|----------------------------------|
 | 仕組み | 別クレートから通常の Rust として呼び C ABI を公開 | 既存 Python 拡張としてビルドし [PythonCall](https://github.com/JuliaPy/PythonCall.jl) で import |
-| インタープリター | 起動しない | PythonCall のものを起動 |
+| インタープリター | 通常の Rust 呼び出しには不要。Python の既定引数や Python が所有するクラスには PyO3 が起動 | PythonCall が起動 |
 | `using PythonCall` | 不要 | 必要 |
 | 対象 | 公開され、Python 型を含まない Rust 項目 | `#[pymodule]` が登録する非公開項目、numpy、callable なども含む |
 | PyResult の診断 | 固定文 | 元の Python 例外メッセージ |
-| 所有権 | Julia finalizer が破棄 | Python が所有 |
+| 所有権 | Julia の finalizer が Rust の値または Python オブジェクトのハンドルを解放 | Python が所有 |
 | 用途 | 数値・文字列・自作構造体が中心 | Python オブジェクトを使う拡張 |
 
 迷ったらネイティブを試し、`scan_report` の `not_public` / `pyo3_type` が必要項目に出るならホストを使います。
@@ -77,7 +77,13 @@ Sample.norm(p)                # => 5.0
 p.x                           # => 3.0
 ```
 
-pyo3 が任意依存で feature を無効にしたビルドなら Python は不要です。必須依存ならリンク可能な libpython を持つ Python（Linux の `python3-dev` や conda など）が必要です。`PYO3_PYTHON` で選択しますが、リンクするだけで起動しません。Unix で `extension-module` を有効にしたビルドは Python 自身が読み込む形式なので拒否し、ホスト経路を使います（Windows の例外は後述）。[リンク計画](#The-link-plan)を参照してください。
+pyo3 が任意依存で feature を無効にしたビルドなら Python は不要です。必須依存ならリンク可能な libpython を持つ Python（Linux の `python3-dev` や conda など）が必要です。通常の Rust 呼び出しはリンクだけで動きます。Unix で `extension-module` を有効にしたビルドは Python 自身が読み込む形式なので拒否し、ホスト経路を使います（Windows の例外は後述）。[リンク計画](#The-link-plan)を参照してください。
+
+!!! warning "同じ Julia プロセスで PyO3 と PythonCall を使う場合"
+    ネイティブラッパーでも、Python の既定引数を評価するときや `extends` などで Python が所有するクラスのインスタンスを生成するときに、PyO3 が CPython を初期化することがあります。
+    その後に PythonCall を読み込むと、初期化中にプロセスが異常終了することがあります。
+    このようなラッパーと Python ホストは別々の Julia プロセスで実行してください。
+    `PYO3_PYTHON` はビルドに使うインタープリターを選ぶ設定で、両者の実行環境を分離する効果はありません。
 
 ### [Python ホスト](@id The-Python-host)
 

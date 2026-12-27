@@ -4,12 +4,12 @@ RustCall.jl provides multiple features to optimize performance when calling Rust
 
 ## Table of Contents
 
-1. [Compilation Caching](#compilation-caching)
-2. [LLVM Optimization (removed)](#llvm-optimization-removed)
-3. [Function Call Optimization](#function-call-optimization)
-4. [Memory Management](#memory-management)
-5. [Benchmark Results](#benchmark-results)
-6. [Performance Tuning Tips](#performance-tuning-tips)
+1. [Compilation Caching](#Compilation-Caching)
+2. [LLVM Optimization (removed)](#LLVM-Optimization-(removed))
+3. [Function Call Optimization](#Function-Call-Optimization)
+4. [Memory Management](#Memory-Management)
+5. [Benchmark Results](#Benchmark-Results)
+6. [Performance Tuning Tips](#Performance-Tuning-Tips)
 
 ## Compilation Caching
 

@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test links between the two documentation languages
+        run: node --test docs/test_language_switcher.js
       - uses: julia-actions/setup-julia@v2
         with:
           version: '1'                         # replace this with whatever version you need
@@ -29,6 +31,7 @@ jobs:
       - uses: julia-actions/julia-docdeploy@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUSTCALL_CHECK_DOC_LINKS: 'true'
       - name: Publish language landing page
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 scripts/publish_docs_landing.py
