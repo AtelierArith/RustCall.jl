@@ -18,7 +18,7 @@ Argument: the PR number (default: the PR of the current branch, via
 - Use one commit per logical fix. Do not push individual fixes while working a
   review round; push all commits for that round together after collecting and
   addressing its actionable CI and review findings.
-- Follow CLAUDE.md's rule to request `@codex review` immediately after every push.
+- Follow AGENTS.md's rule to request `@codex review` immediately after every push.
 - Track CI and review results against the current head SHA; a result for an older
   head does not count for the current one.
 - Gather the feedback available for a head before editing. Keep one review round
@@ -47,7 +47,7 @@ HEAD_SHA=$(gh pr view <PR> --json headRefOid --jq .headRefOid)
 
 ```bash
 gh api --method GET repos/<OWNER>/<REPO>/commits/$HEAD_SHA/check-runs \
-  -f per_page=100 \
+  -f per_page=100 --paginate \
   --jq '.check_runs[] | [.id, .name, .status, .conclusion, .details_url] | @tsv'
 ```
 
@@ -69,7 +69,7 @@ rg -n -e "Test Failed|Error During|ERROR:|error\[" /tmp/job.log | head
 ```
 
 Reproduce locally when possible (`julia --project test/<file>.jl`, or the
-`cargo` commands in CLAUDE.md) and record the failing job, error, and likely
+`cargo` commands in AGENTS.md) and record the failing job, error, and likely
 reproducer. Do not edit code during this collection pass. Platform-only failures
 (Windows path/CRLF, Linux linker) usually cannot be reproduced; record what the
 log establishes and what needs CI confirmation.
@@ -83,7 +83,7 @@ check run exists yet for `HEAD_SHA`, treat that as pending too.
 List unresolved threads with their first comment:
 
 ```bash
-gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved path line comments(first:1){nodes{databaseId author{login} body}}}}}}}' \
+gh api graphql --paginate -f query='query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{databaseId author{login} body}}}}}}}' \
   -f o=<OWNER> -f r=<REPO> -F n=<PR> \
   --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)'
 ```
@@ -93,8 +93,17 @@ For each unresolved thread:
 Read the comment and cited code as part of the review-only pass below. Do not edit
 while collecting or classifying findings.
 
-Also read top-level review bodies (`gh api repos/<OWNER>/<REPO>/pulls/<PR>/reviews`)
-and add any requests without inline threads to the finding ledger.
+Read every page of top-level reviews. Match each review to its commit and
+record requests without inline threads. Earlier feedback can still need a
+reply, but only a review on the captured head can complete this round.
+
+```bash
+gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR>/reviews \
+  --jq '.[] | {commit_id, state, author: .user.login, body}'
+```
+
+If any page fails to load, keep the pass pending. An empty page of filtered
+results does not establish that later pages contain no unresolved threads.
 
 Wait until the requested Codex review for `HEAD_SHA` is complete before editing.
 Check the review status summary as well as review records and threads.
@@ -128,7 +137,7 @@ failures and actionable review findings from that round, grouping related change
 where that keeps the patch understandable. Use one commit per logical fix, then
 push those commits together once the whole round is addressed. Run the relevant
 regression tests and repository-required checks before pushing. Immediately after
-the push, request a Codex review as required by CLAUDE.md. Then reply on each
+the push, request a Codex review as required by AGENTS.md. Then reply on each
 fixed thread using the first comment's `databaseId` as the reply target:
 
 ```bash

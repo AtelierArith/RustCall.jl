@@ -230,7 +230,8 @@ fn public_routes_follow_the_selected_feature_and_keep_lenient_cfg() {
     let lenient = extract(source, Mode::Crate).unwrap();
     assert!(lenient.functions[0]
         .cfg_features
-        .contains(&"api".to_string()));
+        .iter()
+        .any(|feature| feature == "api"));
     let wrapped = wrapper_crate(&lenient, "user_crate", false);
     assert!(!wrapped.manifest.functions[0].skip_reason.is_empty());
 }

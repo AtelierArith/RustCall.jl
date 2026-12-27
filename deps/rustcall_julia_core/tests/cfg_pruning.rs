@@ -53,8 +53,8 @@ mod winmod {
 }
 "#;
 
-fn names(m: &rustcall_julia_core::Manifest) -> Vec<String> {
-    m.functions.iter().map(|f| f.name.clone()).collect()
+fn names(m: &rustcall_julia_core::Manifest) -> Vec<&str> {
+    m.functions.iter().map(|f| f.name.as_str()).collect()
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn without_cfg_everything_is_reported_with_predicates() {
     assert_eq!(f("only_windows").cfg, "windows");
     assert_eq!(f("needs_feature").cfg, "all(unix, feature = \"extra\")");
     assert_eq!(f("always").cfg, "");
-    assert!(names(&e.manifest).contains(&"gone".to_string()));
+    assert!(names(&e.manifest).contains(&"gone"));
     let s = |n: &str| e.manifest.structs.iter().find(|s| s.name == n).unwrap();
     assert_eq!(s("Point").cfg, "not(windows)");
     assert_eq!(s("WinPoint").cfg, "windows");
@@ -76,16 +76,13 @@ fn inline_mode_drops_disabled_items() {
     let set = CfgSet::default().with_name("unix");
     let e = expand_with_cfg(SRC, Some(&set)).unwrap();
     let n = names(&e.manifest);
-    assert!(n.contains(&"only_unix".to_string()));
-    assert!(n.contains(&"always".to_string()));
-    assert!(n.contains(&"in_unix_mod".to_string()));
-    assert!(!n.contains(&"only_windows".to_string()));
-    assert!(
-        !n.contains(&"needs_feature".to_string()),
-        "feature not enabled"
-    );
-    assert!(!n.contains(&"in_unix_mod_win".to_string()));
-    assert!(!n.contains(&"gone".to_string()));
+    assert!(n.contains(&"only_unix"));
+    assert!(n.contains(&"always"));
+    assert!(n.contains(&"in_unix_mod"));
+    assert!(!n.contains(&"only_windows"));
+    assert!(!n.contains(&"needs_feature"), "feature not enabled");
+    assert!(!n.contains(&"in_unix_mod_win"));
+    assert!(!n.contains(&"gone"));
 
     let structs: Vec<_> = e.manifest.structs.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(structs, vec!["Point"]);
@@ -112,7 +109,7 @@ fn inline_mode_drops_disabled_items() {
 
     let with_feature = set.clone().with_pair("feature", "extra");
     let e2 = expand_with_cfg(SRC, Some(&with_feature)).unwrap();
-    assert!(names(&e2.manifest).contains(&"needs_feature".to_string()));
+    assert!(names(&e2.manifest).contains(&"needs_feature"));
 }
 
 #[test]

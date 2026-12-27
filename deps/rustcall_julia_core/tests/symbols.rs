@@ -665,10 +665,15 @@ fn both_scans_read_one_claim_list() {
     // it never declares a borrowed view, while the scan reserves that name
     // too because the wrapper crate has not chosen yet.
     let reserved = names(function_claims(shout, Policy::PYO3_SCAN));
-    assert!(reserved.contains(&"__RUSTCALL_PANIC_RUSTCALL_SHOUT".to_string()));
-    assert!(reserved.contains(&"shout_RustCallBorrowedString".to_string()));
+    assert!(reserved
+        .iter()
+        .any(|name| name == "__RUSTCALL_PANIC_RUSTCALL_SHOUT"));
+    assert!(reserved
+        .iter()
+        .any(|name| name == "shout_RustCallBorrowedString"));
     assert!(!names(function_claims(shout, Policy::JULIA))
-        .contains(&"shout_RustCallBorrowedString".to_string()));
+        .iter()
+        .any(|name| name == "shout_RustCallBorrowedString"));
     let mut exported: Vec<String> = m
         .symbol_owners()
         .into_iter()
@@ -689,13 +694,15 @@ fn both_scans_read_one_claim_list() {
     // function; the scan still reserves the name because the wrapper crate
     // has not chosen yet.
     let peek = m.functions.iter().find(|f| f.name == "peek").unwrap();
-    assert!(
-        !names(function_claims(peek, Policy::JULIA)).contains(&"peek_free_rust_string".to_string())
-    );
+    assert!(!names(function_claims(peek, Policy::JULIA))
+        .iter()
+        .any(|name| name == "peek_free_rust_string"));
     assert!(names(function_claims(peek, Policy::JULIA))
-        .contains(&"peek_RustCallBorrowedString".to_string()));
+        .iter()
+        .any(|name| name == "peek_RustCallBorrowedString"));
     assert!(names(function_claims(peek, Policy::PYO3_SCAN))
-        .contains(&"peek_free_rust_string".to_string()));
+        .iter()
+        .any(|name| name == "peek_free_rust_string"));
 
     // The struct's claims come from the same place, and `symbol_owners` is
     // that list with an owner attached.
@@ -778,7 +785,7 @@ fn helper_slots_are_injective_and_unclaimed() {
     for symbol in ["Bag_free", "Bag_get_v"] {
         assert!(!names.contains(&panic_slot(symbol)), "{names:?}");
         assert!(!names.contains(&helper_panic_slot(symbol)), "{names:?}");
-        assert!(names.contains(&symbol.to_string()), "{names:?}");
+        assert!(names.iter().any(|name| name == symbol), "{names:?}");
     }
 }
 
@@ -1119,8 +1126,11 @@ fn result_and_option_aggregates_are_claimed() {
             .into_iter()
             .map(|(c, _, _)| c.name)
             .collect();
-        assert!(dups.contains(&aggregate.to_string()), "{dups:?}");
-        assert!(dups.contains(&"rustcall_Foo_bar".to_string()), "{dups:?}");
+        assert!(dups.iter().any(|name| name == aggregate), "{dups:?}");
+        assert!(
+            dups.iter().any(|name| name == "rustcall_Foo_bar"),
+            "{dups:?}"
+        );
         assert!(inline.source.contains("compile_error"), "{}", inline.source);
         extract(&src, Mode::Crate).unwrap_err();
     }

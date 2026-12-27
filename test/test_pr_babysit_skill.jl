@@ -1,6 +1,31 @@
 using Test
 
-const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".claude", "skills", "pr-babysit", "SKILL.md")
+const REPOSITORY_ROOT = normpath(joinpath(@__DIR__, ".."))
+const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".agents", "skills", "pr-babysit", "SKILL.md")
+
+@testset "Agent instructions and project skills have one canonical source" begin
+    @test isfile(joinpath(REPOSITORY_ROOT, "AGENTS.md"))
+    @test !ispath(joinpath(REPOSITORY_ROOT, "CLAUDE.md"))
+
+    for skill_name in ("pr-babysit", "release-rustcall")
+        canonical = joinpath(REPOSITORY_ROOT, ".agents", "skills", skill_name, "SKILL.md")
+        compatibility = joinpath(REPOSITORY_ROOT, ".claude", "skills", skill_name)
+        expected_target = "../../.agents/skills/$skill_name"
+        @test isfile(canonical)
+        if islink(compatibility)
+            # Windows returns native separators even for a Git link stored with slashes.
+            @test normpath(readlink(compatibility)) == normpath(expected_target)
+            @test realpath(canonical) == realpath(joinpath(compatibility, "SKILL.md"))
+        else
+            # Git checks a symlink out as a plain file containing its target when
+            # core.symlinks=false (notably on some Windows installations).
+            @test isfile(compatibility)
+            @test read(compatibility, String) == expected_target
+        end
+    end
+
+    @test !occursin("CLAUDE.md", read(PR_BABYSIT_SKILL_PATH, String))
+end
 
 @testset "PR babysit skill review and log-search guidance" begin
     # Windows checkouts may expose CRLF even though the committed skill uses LF.
@@ -79,4 +104,13 @@ const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".claude", "skills", "pr-
             end
         end
     end
+end
+
+@testset "PR checks, threads and reviews cover all pages" begin
+    skill = read(PR_BABYSIT_SKILL_PATH, String)
+    @test occursin(r"check-runs\s*\\\s*-f per_page=100 --paginate", skill)
+    @test occursin("gh api graphql --paginate", skill)
+    @test occursin(raw"reviewThreads(first:100,after:$endCursor)", skill)
+    @test occursin("pageInfo{hasNextPage endCursor}", skill)
+    @test occursin(r"gh api --paginate [^\n]+/reviews", skill)
 end

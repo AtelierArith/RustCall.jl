@@ -204,10 +204,10 @@ mod tests {
         let s = &e.manifest.structs[0];
         assert_eq!(s.type_params[0].name, "T");
         let names: Vec<_> = s.generic_wrappers.iter().map(|w| w.name.clone()).collect();
-        assert!(names.contains(&"Pair_new".to_string()));
-        assert!(names.contains(&"Pair_first".to_string()));
-        assert!(names.contains(&"Pair_free".to_string()));
-        assert!(names.contains(&"Pair_get_a".to_string()));
+        assert!(names.iter().any(|name| name == "Pair_new"));
+        assert!(names.iter().any(|name| name == "Pair_first"));
+        assert!(names.iter().any(|name| name == "Pair_free"));
+        assert!(names.iter().any(|name| name == "Pair_get_a"));
         assert!(s.context_source.contains("pub struct Pair<T>"));
         // generic wrappers are emitted (unexported) so they can be specialized in place
         assert!(e.source.contains("pub fn Pair_free<T>"));

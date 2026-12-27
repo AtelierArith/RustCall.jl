@@ -1,4 +1,4 @@
-# Pin the minimal-exports contract (CLAUDE.md): only the four user-facing
+# Pin the minimal-exports contract (AGENTS.md): only the four user-facing
 # macros are exported by `RustCall`; every other API is reached as
 # `RustCall.name` or `import RustCall: name`.
 

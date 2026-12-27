@@ -338,7 +338,8 @@ julia --project -e 'using Pkg; Pkg.test()'
 julia --project=docs docs/make.jl
 ```
 
-The repository also includes a local `CLAUDE.md` file with implementation notes and conventions used by coding agents working in this tree.
+The repository also includes a local `AGENTS.md` file, the single source of
+implementation notes and conventions used by coding agents working in this tree.
 
 The repository includes a `.devcontainer/` configuration (Julia, a Rust toolchain and the editor extensions for both), so the checkout can also be opened in a VS Code Dev Container or GitHub Codespaces.
 
@@ -349,7 +350,7 @@ Pull requests are the expected contribution path.
 - Start from a local checkout and run the setup commands above.
 - Run `julia --project -e 'using Pkg; Pkg.test()'` before sending changes.
 - If you touch the proc-macro crate, also run the Cargo checks listed in the test section.
-- Follow the repository conventions documented in `CLAUDE.md` when working on RustCall internals.
+- Follow the repository conventions documented in `AGENTS.md` when working on RustCall internals.
 
 There is no dedicated `CONTRIBUTING.md` file in this checkout today, so this section is the current contributor-facing summary.
 
