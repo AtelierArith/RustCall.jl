@@ -67,17 +67,16 @@ The value bound to `name` in `mod`, or `nothing` when there is none. For an
 adopted legacy caller's runtime tables, return its STATE-owned view instead
 of the historical raw constant.
 
-`getfield` is invoked in the **latest** world. A `rust\"\"\"` block defines
-`__RUSTCALL_LIBS` and `__RUSTCALL_ACTIVE_LIB` in `mod`, and a `@rust` call in
-the same top-level expression — or a test that builds a module and calls
-straight into it — reads them from a world older than the one that defined
-them. Julia 1.12 warns about that access ("in a world prior to its definition
-world") and says it will become an error; `invokelatest` is the documented way
-to say "resolve this now", which is what these two bindings need: they are
-plain mutable containers whose *identity* is what matters, not something the
-compiler should specialize on.
+Check existence and read the binding in the same, latest world. A function
+can create an inline block and call it before returning. With strict world
+age checks, an earlier `isdefined` can report that the new binding is absent
+and send that call to the session's current library.
 """
 function _module_binding(mod::Module, name::Symbol)
+    return Base.invokelatest(_lookup_module_binding, mod, name)
+end
+
+function _lookup_module_binding(mod::Module, name::Symbol)
     isdefined(mod, name) || return nothing
     # Once a legacy caller is adopted, internal reads/writes use its owned
     # copy. Its old constants are historical snapshots, not live registries.
@@ -87,7 +86,7 @@ function _module_binding(mod::Module, name::Symbol)
     if kind !== nothing && haskey(MODULE_STATES, mod)
         return StateView(kind, mod)
     end
-    return Base.invokelatest(getfield, mod, name)
+    return getfield(mod, name)
 end
 
 """
