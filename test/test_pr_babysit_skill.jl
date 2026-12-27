@@ -12,6 +12,13 @@ const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".agents", "skills", "pr-
         compatibility = joinpath(REPOSITORY_ROOT, ".claude", "skills", skill_name)
         expected_target = "../../.agents/skills/$skill_name"
         @test isfile(canonical)
+        instructions = read(canonical, String)
+        @test !occursin("CLAUDE.md", instructions)
+        @test occursin("](../../../AGENTS.md)", instructions)
+        # Check repository paths and the bundled scripts, ignoring URL anchors.
+        for link in eachmatch(r"\]\(((?:\.\./|scripts/)[^#)\s]+)", instructions)
+            @test isfile(normpath(dirname(canonical), link.captures[1]))
+        end
         if islink(compatibility)
             # Windows returns native separators even for a Git link stored with slashes.
             @test normpath(readlink(compatibility)) == normpath(expected_target)
@@ -23,57 +30,18 @@ const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".agents", "skills", "pr-
             @test read(compatibility, String) == expected_target
         end
     end
-
-    @test !occursin("CLAUDE.md", read(PR_BABYSIT_SKILL_PATH, String))
 end
 
-@testset "PR babysit skill review and log-search guidance" begin
-    # Windows checkouts may expose CRLF even though the committed skill uses LF.
+@testset "PR status helper and log search" begin
+    # Keep the CLI and skill linked. The offline GitHub tests in
+    # scripts/test_pr_status.py exercise pagination, verdicts and head changes.
     skill = replace(read(PR_BABYSIT_SKILL_PATH, String), "\r\n" => "\n")
+    helper = "scripts/pr_status.py"
+    @test occursin("]($helper)", skill)
+    @test isfile(joinpath(dirname(PR_BABYSIT_SKILL_PATH), helper))
+    @test occursin(raw"python3 .agents/skills/pr-babysit/scripts/pr_status.py \"$PR\"", skill)
 
-    @test occursin("Wait until the requested Codex review for `HEAD_SHA` is complete", skill)
-    @test occursin("A missing result or a `Running` status is pending", skill)
-    @test occursin("check or review is pending or unavailable", skill)
-    @test occursin("end this pass as pending", skill)
-    @test occursin("without\nediting.", skill)
-    @test occursin("rerun the check-runs query for `HEAD_SHA`", skill)
-    @test occursin("All check runs for\n`HEAD_SHA` must be complete.", skill)
-
-    head_sha_capture = findfirst(
-        raw"HEAD_SHA=$(gh pr view <PR> --json headRefOid --jq .headRefOid)", skill)
-    sha_specific_checks = findfirst(
-        raw"gh api --method GET repos/<OWNER>/<REPO>/commits/$HEAD_SHA/check-runs", skill)
-    @test head_sha_capture !== nothing
-    @test sha_specific_checks !== nothing
-    if head_sha_capture !== nothing && sha_specific_checks !== nothing
-        @test first(head_sha_capture) < first(sha_specific_checks)
-    end
-
-    @test occursin("If any check is queued or in progress, note it and end this pass as pending", skill)
-    @test occursin("Use one commit per logical fix, then\npush those commits together once the whole round is addressed.", skill)
-
-    @test occursin(
-        r"gh api --method GET repos/<OWNER>/<REPO>/commits/\$HEAD_SHA/check-runs \\\n\s+-f per_page=100",
-        skill,
-    )
-    @test occursin(
-        "For each completed check whose conclusion is not `success`, `neutral`, or\n`skipped`,",
-        skill,
-    )
-    @test occursin("add it to the blocking-results ledger and collect logs where\navailable.", skill)
-    @test occursin("An unsuccessful conclusion remains\nan actionable CI finding even when no log is available", skill)
-    for conclusion in (
-        "failure",
-        "timed_out",
-        "startup_failure",
-        "action_required",
-        "cancelled",
-        "stale",
-    )
-        @test occursin(string("`", conclusion, "`"), skill)
-    end
-
-    command = match(r"(?m)^rg -n -e \"([^\"]+)\" /tmp/job\.log \| head$", skill)
+    command = match(r"""(?m)^rg -n -e "([^"]+)" "\$log" \| head$""", skill)
     @test command !== nothing
 
     if command !== nothing
@@ -104,13 +72,4 @@ end
             end
         end
     end
-end
-
-@testset "PR checks, threads and reviews cover all pages" begin
-    skill = read(PR_BABYSIT_SKILL_PATH, String)
-    @test occursin(r"check-runs\s*\\\s*-f per_page=100 --paginate", skill)
-    @test occursin("gh api graphql --paginate", skill)
-    @test occursin(raw"reviewThreads(first:100,after:$endCursor)", skill)
-    @test occursin("pageInfo{hasNextPage endCursor}", skill)
-    @test occursin(r"gh api --paginate [^\n]+/reviews", skill)
 end
