@@ -660,7 +660,8 @@ end
 """
     iterate(vec::RustVec{T}, state=1) -> Union{Tuple{T, Int}, Nothing}
 
-Iterate over elements in a RustVec.
+Iterate over elements in a live `RustVec`. Starting or resuming iteration after
+`drop!` throws an error, just like indexing a dropped vector.
 
 # Example
 ```julia
@@ -671,9 +672,8 @@ end
 ```
 """
 function Base.iterate(vec::RustVec{T}, state::Int=1) where {T}
-    if vec.dropped || vec.ptr == C_NULL || state > length(vec)
-        return nothing
-    end
+    is_valid(vec) || error("Cannot iterate over a dropped RustVec")
+    state > length(vec) && return nothing
 
     value = vec[state]
     return (value, state + 1)

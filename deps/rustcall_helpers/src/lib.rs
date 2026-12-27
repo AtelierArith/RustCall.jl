@@ -1,5 +1,5 @@
 // Rust helper functions for RustCall.jl ownership types
-// These functions provide FFI-safe wrappers for Box, Rc, and Arc
+// These functions provide FFI-safe wrappers for Box, Rc, Arc, and Vec.
 
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -438,16 +438,50 @@ pub struct CVec {
     cap: usize,
 }
 
-/// Create a Vec<i32> from a pointer, length, and capacity
-/// Note: This is for FFI - the Vec should be created on Rust side
+impl CVec {
+    // Keep the non-null, aligned pointer Rust uses even at zero capacity.
+    // Julia uses a null pointer to recognize a dropped RustVec.
+    fn from_vec<T>(vec: Vec<T>) -> Self {
+        let mut vec = std::mem::ManuallyDrop::new(vec);
+        Self {
+            ptr: vec.as_mut_ptr().cast(),
+            len: vec.len(),
+            cap: vec.capacity(),
+        }
+    }
+
+    // For a non-empty, non-null input the caller supplies a readable slice.
+    unsafe fn copy_from_array<T: Copy>(data: *const T, len: usize) -> Self {
+        if len == 0 {
+            return Self::from_vec(Vec::<T>::new());
+        }
+        if data.is_null() {
+            return Self {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+        }
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        Self::from_vec(slice.to_vec())
+    }
+
+    // Only the matching typed entry point may consume the vector's raw parts.
+    unsafe fn push<T>(self, value: T) -> Self {
+        let mut vec = if self.ptr.is_null() {
+            Vec::new()
+        } else {
+            unsafe { Vec::from_raw_parts(self.ptr.cast::<T>(), self.len, self.cap) }
+        };
+        vec.push(value);
+        Self::from_vec(vec)
+    }
+}
+
+/// Create an empty `Vec<i32>`.
 #[no_mangle]
 pub extern "C" fn rust_vec_new_i32() -> CVec {
-    let vec: Vec<i32> = Vec::new();
-    let len = vec.len();
-    let cap = vec.capacity();
-    let ptr = vec.as_ptr() as *mut c_void;
-    std::mem::forget(vec); // Transfer ownership to caller
-    CVec { ptr, len, cap }
+    CVec::from_vec(Vec::<i32>::new())
 }
 
 /// Drop a Vec<i32>
@@ -506,101 +540,48 @@ pub unsafe extern "C" fn rust_vec_drop_f64(vec: CVec) {
     }
 }
 
-/// Create a Vec<i32> from a C array
+/// Copy a C array into a `Vec<i32>`. An empty input needs no storage.
+///
 /// # Safety
-/// The caller must ensure that `data` points to a valid array of at least `len` elements
+///
+/// For a nonzero `len` a non-null `data` must describe a readable slice of
+/// `len` elements. Null with a nonzero length returns a null descriptor.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_new_from_array_i32(data: *const i32, len: usize) -> CVec {
-    if data.is_null() || len == 0 {
-        return CVec {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-    }
-
-    // Create a Vec from the slice
-    let slice = std::slice::from_raw_parts(data, len);
-    let vec: Vec<i32> = slice.to_vec();
-
-    let len = vec.len();
-    let cap = vec.capacity();
-    let ptr = vec.as_ptr() as *mut c_void;
-    std::mem::forget(vec); // Transfer ownership to caller
-
-    CVec { ptr, len, cap }
+    unsafe { CVec::copy_from_array(data, len) }
 }
 
-/// Create a Vec<i64> from a C array
+/// Copy a C array into a `Vec<i64>`. An empty input needs no storage.
+///
 /// # Safety
-/// The caller must ensure that `data` points to a valid array of at least `len` elements
+///
+/// For a nonzero `len` a non-null `data` must describe a readable slice of
+/// `len` elements. Null with a nonzero length returns a null descriptor.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_new_from_array_i64(data: *const i64, len: usize) -> CVec {
-    if data.is_null() || len == 0 {
-        return CVec {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-    }
-
-    let slice = std::slice::from_raw_parts(data, len);
-    let vec: Vec<i64> = slice.to_vec();
-
-    let len = vec.len();
-    let cap = vec.capacity();
-    let ptr = vec.as_ptr() as *mut c_void;
-    std::mem::forget(vec);
-
-    CVec { ptr, len, cap }
+    unsafe { CVec::copy_from_array(data, len) }
 }
 
-/// Create a Vec<f32> from a C array
+/// Copy a C array into a `Vec<f32>`. An empty input needs no storage.
+///
 /// # Safety
-/// The caller must ensure that `data` points to a valid array of at least `len` elements
+///
+/// For a nonzero `len` a non-null `data` must describe a readable slice of
+/// `len` elements. Null with a nonzero length returns a null descriptor.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_new_from_array_f32(data: *const f32, len: usize) -> CVec {
-    if data.is_null() || len == 0 {
-        return CVec {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-    }
-
-    let slice = std::slice::from_raw_parts(data, len);
-    let vec: Vec<f32> = slice.to_vec();
-
-    let len = vec.len();
-    let cap = vec.capacity();
-    let ptr = vec.as_ptr() as *mut c_void;
-    std::mem::forget(vec);
-
-    CVec { ptr, len, cap }
+    unsafe { CVec::copy_from_array(data, len) }
 }
 
-/// Create a Vec<f64> from a C array
+/// Copy a C array into a `Vec<f64>`. An empty input needs no storage.
+///
 /// # Safety
-/// The caller must ensure that `data` points to a valid array of at least `len` elements
+///
+/// For a nonzero `len` a non-null `data` must describe a readable slice of
+/// `len` elements. Null with a nonzero length returns a null descriptor.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_new_from_array_f64(data: *const f64, len: usize) -> CVec {
-    if data.is_null() || len == 0 {
-        return CVec {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-    }
-
-    let slice = std::slice::from_raw_parts(data, len);
-    let vec: Vec<f64> = slice.to_vec();
-
-    let len = vec.len();
-    let cap = vec.capacity();
-    let ptr = vec.as_ptr() as *mut c_void;
-    std::mem::forget(vec);
-
-    CVec { ptr, len, cap }
+    unsafe { CVec::copy_from_array(data, len) }
 }
 
 // ============================================================================
@@ -852,23 +833,7 @@ pub unsafe extern "C" fn rust_vec_copy_to_array_f64(
 /// `vec` is consumed: only the returned `CVec` may be used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_push_i32(vec: CVec, value: i32) -> CVec {
-    if vec.ptr.is_null() {
-        // Create new vec with single element
-        let new_vec = vec![value];
-        let len = new_vec.len();
-        let cap = new_vec.capacity();
-        let ptr = new_vec.as_ptr() as *mut c_void;
-        std::mem::forget(new_vec);
-        return CVec { ptr, len, cap };
-    }
-
-    let mut v = Vec::from_raw_parts(vec.ptr as *mut i32, vec.len, vec.cap);
-    v.push(value);
-    let len = v.len();
-    let cap = v.capacity();
-    let ptr = v.as_ptr() as *mut c_void;
-    std::mem::forget(v);
-    CVec { ptr, len, cap }
+    unsafe { vec.push(value) }
 }
 
 /// Push a value to Vec<i64>
@@ -880,22 +845,7 @@ pub unsafe extern "C" fn rust_vec_push_i32(vec: CVec, value: i32) -> CVec {
 /// `vec` is consumed: only the returned `CVec` may be used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_push_i64(vec: CVec, value: i64) -> CVec {
-    if vec.ptr.is_null() {
-        let new_vec = vec![value];
-        let len = new_vec.len();
-        let cap = new_vec.capacity();
-        let ptr = new_vec.as_ptr() as *mut c_void;
-        std::mem::forget(new_vec);
-        return CVec { ptr, len, cap };
-    }
-
-    let mut v = Vec::from_raw_parts(vec.ptr as *mut i64, vec.len, vec.cap);
-    v.push(value);
-    let len = v.len();
-    let cap = v.capacity();
-    let ptr = v.as_ptr() as *mut c_void;
-    std::mem::forget(v);
-    CVec { ptr, len, cap }
+    unsafe { vec.push(value) }
 }
 
 /// Push a value to Vec<f32>
@@ -907,22 +857,7 @@ pub unsafe extern "C" fn rust_vec_push_i64(vec: CVec, value: i64) -> CVec {
 /// `vec` is consumed: only the returned `CVec` may be used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_push_f32(vec: CVec, value: f32) -> CVec {
-    if vec.ptr.is_null() {
-        let new_vec = vec![value];
-        let len = new_vec.len();
-        let cap = new_vec.capacity();
-        let ptr = new_vec.as_ptr() as *mut c_void;
-        std::mem::forget(new_vec);
-        return CVec { ptr, len, cap };
-    }
-
-    let mut v = Vec::from_raw_parts(vec.ptr as *mut f32, vec.len, vec.cap);
-    v.push(value);
-    let len = v.len();
-    let cap = v.capacity();
-    let ptr = v.as_ptr() as *mut c_void;
-    std::mem::forget(v);
-    CVec { ptr, len, cap }
+    unsafe { vec.push(value) }
 }
 
 /// Push a value to Vec<f64>
@@ -934,20 +869,40 @@ pub unsafe extern "C" fn rust_vec_push_f32(vec: CVec, value: f32) -> CVec {
 /// `vec` is consumed: only the returned `CVec` may be used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn rust_vec_push_f64(vec: CVec, value: f64) -> CVec {
-    if vec.ptr.is_null() {
-        let new_vec = vec![value];
-        let len = new_vec.len();
-        let cap = new_vec.capacity();
-        let ptr = new_vec.as_ptr() as *mut c_void;
-        std::mem::forget(new_vec);
-        return CVec { ptr, len, cap };
+    unsafe { vec.push(value) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_array_can_be_dropped_without_growing_it() {
+        // A zero-length input requires no storage on the caller's side.
+        unsafe {
+            let v = rust_vec_new_from_array_f64(std::ptr::null(), 0);
+            assert!(!v.ptr.is_null());
+            assert!(v.ptr.cast::<f64>().is_aligned());
+            assert_eq!((v.len, v.cap), (0, 0));
+            rust_vec_drop_f64(v);
+        }
     }
 
-    let mut v = Vec::from_raw_parts(vec.ptr as *mut f64, vec.len, vec.cap);
-    v.push(value);
-    let len = v.len();
-    let cap = v.capacity();
-    let ptr = v.as_ptr() as *mut c_void;
-    std::mem::forget(v);
-    CVec { ptr, len, cap }
+    #[test]
+    fn empty_array_grows_like_a_new_vec() {
+        let input: [i32; 0] = [];
+        unsafe {
+            for v in [
+                rust_vec_new_i32(),
+                rust_vec_new_from_array_i32(input.as_ptr(), input.len()),
+            ] {
+                assert!(!v.ptr.is_null());
+                assert_eq!((v.len, v.cap), (0, 0));
+                let v = rust_vec_push_i32(v, 42);
+                assert_eq!(v.len, 1);
+                assert_eq!(*v.ptr.cast::<i32>(), 42);
+                rust_vec_drop_i32(v);
+            }
+        }
+    }
 }
