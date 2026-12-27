@@ -1,6 +1,9 @@
 using Test
 using RustCall
 
+include("file_times.jl")
+include("fixture_permissions.jl")
+
 # A crate that already declares `cdylib` is built in place by `@rust_crate`
 # (`build_crate_directly`), and its build configuration is probed with
 # `cargo rustc -- --print cfg` in the same directory. Neither may write into
@@ -44,17 +47,6 @@ function _dbt_set_writable!(dir, writable::Bool)
     end
     chmod(dir, writable ? 0o755 : 0o555)
     return nothing
-end
-
-function _dbt_is_read_only(dir)
-    probe = joinpath(dir, "probe445")
-    try
-        touch(probe)
-        rm(probe; force = true)
-        return false
-    catch
-        return true
-    end
 end
 
 @testset "crate_target_directory (#445)" begin
@@ -102,7 +94,7 @@ end
             crate = _dbt_copy_crate(root)
             before = _dbt_listing(crate)
             _dbt_set_writable!(crate, false)
-            read_only = _dbt_is_read_only(crate)
+            read_only = fixture_is_read_only(crate)
             read_only || @info "The crate copy is still writable here (root, or Windows); checking only that nothing is written"
             try
                 # A fresh process with a cold cache: nothing may short-circuit
@@ -154,19 +146,22 @@ end
             write(joinpath(cache, "lib.bin"), zeros(UInt8, 100))
             hidden = mkpath(joinpath(cache, "targets", "0000000000000000", "release", "deps", "rmetaXXXX"))
             write(joinpath(hidden, "partial"), zeros(UInt8, 7))
-            # Listed but not searchable: the directory itself cannot be read
-            # (mode 000), or its files cannot be stat-ed (mode 444, #447 review).
-            for mode in (0o000, 0o444)
-                chmod(hidden, mode)
-                try
-                    if Sys.iswindows() || !_dbt_is_read_only(hidden)
-                        @test_skip "a mode-$(string(mode; base = 8)) directory is still accessible here (root, or Windows)"
+            # Deny a directory listing (mode 000 or an exclusive handle on
+            # Windows). POSIX can also allow listing but deny stat of the
+            # entries by withholding search permission (mode 444, #447).
+            modes = Sys.iswindows() ? (0o000,) : (0o000, 0o444)
+            for mode in modes
+                with_fixture_permissions(hidden, mode) do
+                    if !Sys.iswindows() && !fixture_is_read_only(hidden)
+                        @test_skip "a mode-$(string(mode; base = 8)) directory is still accessible here (root?)"
                     else
+                        if mode == 0o000
+                            @test_throws Base.IOError readdir(hidden)
+                        end
                         @test RustCall.get_cache_size() == 100
                     end
-                finally
-                    chmod(hidden, 0o755)
                 end
+                @test RustCall.get_cache_size() == 107
             end
         end
     end
@@ -283,14 +278,11 @@ end
             # Aged by the last use RustCall recorded, not by Cargo's own files.
             stale = RustCall.crate_target_directory(mkpath(joinpath(root, "stale")))
             RustCall._mark_target_used!(stale)
-            if Sys.iswindows()
-                @test_skip "setting an old mtime uses POSIX touch"
-            else
-                run(`touch -t 200001010000 $(joinpath(stale, RustCall.TARGET_LAST_USED_STAMP))`)
-                RustCall.cleanup_old_cache(30)
-                @test !isdir(stale)
-                @test isdir(target)
-            end
+            stamp = joinpath(stale, RustCall.TARGET_LAST_USED_STAMP)
+            set_test_mtime(stamp, time() - 31 * 86400.0)
+            RustCall.cleanup_old_cache(30)
+            @test !isdir(stale)
+            @test isdir(target)
 
             RustCall.clear_cargo_cache()
             @test !isdir(target)

@@ -302,22 +302,38 @@ end
 @testset "A generic instantiates at Int128 (#646)" begin
     if !RustCall.check_rustc_available()
         @test_skip "rustc is required for monomorphization"
-    elseif Sys.iswindows()
-        # MSVC has no native 128-bit integer, so Rust and Julia disagree on how
-        # `extern "C"` passes one (rust-lang/rust#54341; `ffi_contract.jl`).
-        @test RustCall.julia_type_to_rust_string(Int128) == "i128"
-        @test_skip "i128 / u128 do not round-trip through the MSVC C ABI"
     else
         rust"""
         #[julia]
         pub fn ident_646<T: Copy>(x: T) -> T { x }
+        #[julia]
+        pub fn copy_646<T: Copy>(source: *const T, destination: *mut T) {
+            // The caller provides separate, live buffers of one T each.
+            unsafe { destination.write_unaligned(source.read_unaligned()); }
+        }
         """
         @test RustCall.is_generic_function("ident_646")
         big = (Int128(1) << 100) + 3
-        @test RustCall.call_generic_function("ident_646", big) === big
         ubig = (UInt128(1) << 120) + 7
-        @test RustCall.call_generic_function("ident_646", ubig) === ubig
-        @test (@rust ident_646(big)::Int128) === big
+        @test RustCall.julia_type_to_rust_string(Int128) == "i128"
+        @test RustCall.julia_type_to_rust_string(UInt128) == "u128"
+        # Monomorphize with T itself as the wide integer. Only pointers
+        # cross the ABI, as required by the MSVC target.
+        for value in (big, ubig)
+            T = typeof(value)
+            mono = RustCall.monomorphize_function("copy_646", Dict(:T => T))
+            @test mono.arg_types == [Ptr{T}, Ptr{T}]
+            source, destination = [value], zeros(T, 1)
+            GC.@preserve source destination begin
+                RustCall._call_monomorphized(mono, pointer(source), pointer(destination))
+            end
+            @test only(destination) === value
+        end
+        if !Sys.iswindows()
+            @test RustCall.call_generic_function("ident_646", big) === big
+            @test RustCall.call_generic_function("ident_646", ubig) === ubig
+            @test (@rust ident_646(big)::Int128) === big
+        end
     end
 end
 

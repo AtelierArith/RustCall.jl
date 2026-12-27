@@ -6,6 +6,8 @@ using RustCall
 using RustToolChain: cargo
 using Test
 
+include("tool_stub.jl")
+
 const TC_ROOT = dirname(@__DIR__)
 
 # A stand-in for a RustToolChain getter: a command whose `--version` prints
@@ -122,13 +124,11 @@ end
 # An extractor from another release: reported, not raised. A fresh process, so
 # the override is what `extractor_path()` sees first.
 @testset "an extractor speaking another schema is a problem (#490)" begin
-    if !Sys.isunix()
-        @test_skip "the stand-in extractor is a shell script"
+    if !RustCall.check_rustc_available()
+        @test_skip "rustc is required to build the stand-in extractor"
     else
         mktempdir() do dir
-            fake = joinpath(dir, "rustcall-extract")
-            write(fake, "#!/bin/sh\necho 0.0\n")
-            chmod(fake, 0o755)
+            fake = build_tool_stub(dir, "rustcall-extract"; reply = "0.0")
             script = """
                 using RustCall
                 r = RustCall.check_toolchain(; io = devnull)
@@ -140,7 +140,7 @@ end
                           "RUSTCALL_SUPPRESS_HELPERS_WARNING" => "1") do
                 readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(TC_ROOT) -e $script`)
             end
-            @test split(out, '\n') == ["false", "0.0", "true"]
+            @test readlines(IOBuffer(out)) == ["false", "0.0", "true"]
         end
     end
 end

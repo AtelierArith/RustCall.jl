@@ -1,4 +1,4 @@
-using RustCall, Test
+using RustCall, Test, Libdl
 
 function _generic_reload_stress291()
     mktempdir() do root
@@ -41,9 +41,17 @@ function _generic_reload_stress291()
             try
                 built = RustCall.rebuild_crate(dependency)
                 name = "actual_generic_reload291_$(basename(root))"
-                RustCall.load_artifact!(RustCall.hot_reload_policy(), built; lib_name = name)
+                # The initial generation must use a private copy too. Mapping
+                # Cargo's output prevents the next build replacing it on Windows.
+                image = RustCall.loadable_library_copy(built)
+                RustCall.load_artifact!(RustCall.hot_reload_policy(), image; lib_name = name)
                 push!(names, name)
-                state = RustCall.HotReloadState(dependency, built, name, [path], Dict{String, Float64}(), nothing, true, nothing)
+                mapped = lock(RustCall.REGISTRY_LOCK) do
+                    Libdl.dlpath(RustCall.RUST_LIBRARIES[name][1])
+                end
+                @test samefile(mapped, image)
+                @test !samefile(mapped, built)
+                state = RustCall.HotReloadState(dependency, image, name, [path], Dict{String, Float64}(), nothing, true, nothing)
                 scope = Module(gensym(:GenericReload291))
                 Core.eval(scope, :(using RustCall))
                 inline_lib = Core.eval(scope, Expr(:macrocall, Symbol("@rust_str"), LineNumberNode(1), source))
@@ -78,6 +86,7 @@ function _generic_reload_stress291()
                     write_generation(generation)
                     @test RustCall.reload_library(state)
                     @test isempty(state.last_failure)
+                    @test !samefile(state.lib_path, built)
                     target = RustCall.resolve_call_target(name, "marker")
                     @test RustCall.call_rust_function(target.func_ptr, Int32) == generation
                     current = Base.invokelatest(type_, Int32(generation))

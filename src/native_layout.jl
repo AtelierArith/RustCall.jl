@@ -183,9 +183,14 @@ function _depot_is_writable(depot::AbstractString)
     dir = joinpath(depot, "scratchspaces")
     try
         mkpath(dir)
-        probe = joinpath(dir, ".rustcall-write-probe-$(getpid())-$(rand(UInt64))")
-        touch(probe)
-        rm(probe; force = true)
+        # Exercise file creation. On Windows a privileged process can touch
+        # a path even when ordinary temporary-file creation is denied.
+        probe, io = mktemp(dir; cleanup = false)
+        try
+            close(io)
+        finally
+            rm(probe; force = true)
+        end
         return true
     catch e
         @debug "Depot is not writable for RustCall" depot exception = e

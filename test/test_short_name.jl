@@ -327,23 +327,74 @@ end
     end
 end
 
+# Git for Windows ships Bash alongside grep. A plain bash.exe on PATH
+# may be the WSL launcher, which cannot use native Windows paths.
+function _git_bash_for_lint(git, program_files)
+    roots = String[]
+    if !isnothing(git)
+        prefix = dirname(dirname(git))
+        # git.exe can be in cmd, bin or mingw64/bin.
+        push!(roots, prefix, dirname(prefix))
+    end
+    isempty(program_files) || push!(roots, joinpath(program_files, "Git"))
+    for root in roots
+        tools = joinpath(root, "usr", "bin")
+        bash = joinpath(tools, "bash.exe")
+        isfile(bash) && isfile(joinpath(tools, "grep.exe")) && return bash
+    end
+    return nothing
+end
+
+@testset "find Bash and grep from the same Git for Windows installation" begin
+    mktempdir() do dir
+        program_files = joinpath(dir, "Program Files")
+        root = joinpath(program_files, "Git")
+        tools = mkpath(joinpath(root, "usr", "bin"))
+        bash = touch(joinpath(tools, "bash.exe"))
+        @test isnothing(_git_bash_for_lint(nothing, program_files))
+        touch(joinpath(tools, "grep.exe"))
+        for bin in ("cmd", "bin", joinpath("mingw64", "bin"))
+            git = joinpath(root, bin, "git.exe")
+            @test _git_bash_for_lint(git, "") == bash
+        end
+        @test _git_bash_for_lint(nothing, program_files) == bash
+        @test isnothing(_git_bash_for_lint(nothing, ""))
+    end
+end
+
 @testset "the lint keeps short-id locations in src/artifacts/short_name.jl (#504)" begin
     lint = joinpath(pkgdir(RustCall), "scripts", "lint_artifact_identity.sh")
-    if Sys.iswindows() || Sys.which("bash") === nothing
+    bash = if Sys.iswindows()
+        _git_bash_for_lint(Sys.which("git.exe"), get(ENV, "ProgramFiles", ""))
+    else
+        Sys.which("bash")
+    end
+    if isnothing(bash)
         @test_skip "bash is required to run the lint"
     else
-        @test success(pipeline(`bash $lint $(joinpath(pkgdir(RustCall), "src"))`;
-                               stdout = devnull, stderr = devnull))
+        # Lint relative to the directory so a drive letter never gets parsed
+        # as the filename/line separator in grep's output.
+        function passes_lint(dir)
+            script = Sys.iswindows() ? replace(lint, '\\' => '/') : lint
+            cmd = Cmd(`$bash $script .`; dir)
+            if Sys.iswindows()
+                cmd = addenv(cmd, "PATH" => dirname(bash) * ";" * ENV["PATH"])
+            end
+            return success(pipeline(cmd; stdout = devnull, stderr = devnull))
+        end
+        @test passes_lint(joinpath(pkgdir(RustCall), "src"))
         mktempdir() do dir
-            bad(text) = (write(joinpath(dir, "bad.jl"), text);
-                         success(pipeline(`bash $lint $dir`; stdout = devnull, stderr = devnull)))
+            function lint_sample(text)
+                write(joinpath(dir, "bad.jl"), text)
+                return passes_lint(dir)
+            end
             # A short id in a path, unmarked or falsely marked, fails...
-            @test !bad("p = joinpath(root, artifact_short_id(key))\n")
-            @test !bad("p = joinpath(root, artifact_short_id(key)) # short-id: label\n")
-            @test !bad("n = \"pkg_\$(artifact_short_id(key))\"\n")
+            @test !lint_sample("p = joinpath(root, artifact_short_id(key))\n")
+            @test !lint_sample("p = joinpath(root, artifact_short_id(key)) # short-id: label\n")
+            @test !lint_sample("n = \"pkg_\$(artifact_short_id(key))\"\n")
             # ...a marked label passes, as does the helper itself.
-            @test bad("n = \"rust_\$(artifact_short_id(key))\" # short-id: label\n")
-            @test bad("p = short_name_path(root, key)\n")
+            @test lint_sample("n = \"rust_\$(artifact_short_id(key))\" # short-id: label\n")
+            @test lint_sample("p = short_name_path(root, key)\n")
         end
     end
 end

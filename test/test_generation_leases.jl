@@ -55,18 +55,25 @@ end
         @test length(instance) == RustCall.GENERATION_COPY_INSTANCE_LEN
     end
 
-    @testset "the lease is held for the life of the process" begin
+    @testset "a generation stays live for the life of the process" begin
         mktempdir() do dir
             built = joinpath(dir, "libheld.so")
             write(built, "not a library")
             copied = RustCall.loadable_library_copy(built)
             lease = RustCall.generation_lease_path(copied)
             state = RustCall._lease_state(copied)
-            if state === :none
-                # A platform that carries no generation lease at all (Windows,
-                # where the machine-wide process table decides instead).
+            if Sys.iswindows()
+                # Windows tracks the owner by pid. No sidecar can obstruct
+                # cleanup of a temporary tree once the library is unloaded.
+                @test copied != built
+                @test state === :none
                 @test !isfile(lease)
-                @test_skip "generation copies carry no lease on this platform"
+                RustCall._sweep_stale_generation_copies(built)
+                @test isfile(copied)
+                rm(copied)
+                @test !isfile(copied)
+            elseif state === :none
+                @test_skip "this file system offers no advisory locking"
             else
                 # Held: a second description of the same lease cannot lock it,
                 # in this process or in another one.
@@ -84,7 +91,7 @@ end
         end
     end
 
-    @testset "a sweep asks the lease, not the process table" begin
+    @testset "a sweep keeps another process's copy until its owner exits" begin
         mktempdir() do dir
             built = joinpath(dir, "libns.so")
             write(built, "not a library")
@@ -93,38 +100,49 @@ end
             dead_pid = getpid(gone)
             wait(gone)
             @test !RustCall._process_alive(dead_pid)
-            # Another process plays "container A": it plants a copy tagged
-            # with that dead pid — from its own namespace it would be live —
-            # holds the copy's lease, and waits. From here the pid looks dead;
-            # only the lease says otherwise.
+            # On Unix a pid in another namespace can look dead here. Only
+            # the lease says otherwise. Windows has a shared process table,
+            # so use the actual child pid and exercise its fallback instead.
             planted = joinpath(dir, "libns.rustcall.$(host).$(dead_pid).0badcafe.5.so")
             script = """
             using RustCall
-            copy = $(repr(planted))
-            RustCall._acquire_generation_lease(copy) === true || (print("nolock"); exit(0))
-            write(copy, "planted")
-            println("ready"); flush(stdout)
+            if Sys.iswindows()
+                path = RustCall.loadable_library_copy($(repr(built)))
+            else
+                path = $(repr(planted))
+                RustCall._acquire_generation_lease(path) === true || (print("nolock"); exit(0))
+                write(path, "planted")
+            end
+            println("ready"); println(path); flush(stdout)
             readline(stdin)
             """
-            held = with_lease_holder(script) do _
-                @test isfile(planted)
-                @test RustCall._lease_state(planted) === :held
-                # The sweep keeps it although `_process_alive(dead_pid)` is false.
+            held = with_lease_holder(script) do holder
+                path = readline(holder)
+                @test isfile(path) && path != built
+                if Sys.iswindows()
+                    @test RustCall._process_alive(getpid(holder))
+                    @test occursin(".$(getpid(holder)).", basename(path))
+                    @test RustCall._lease_state(path) === :none
+                else
+                    @test path == planted
+                    @test RustCall._lease_state(path) === :held
+                end
                 RustCall._sweep_stale_generation_copies(built)
-                @test isfile(planted)
-                @test isfile(RustCall.generation_lease_path(planted))
+                @test isfile(path)
+                @test isfile(RustCall.generation_lease_path(path)) == !Sys.iswindows()
                 # Through the public entry point too.
                 copied = RustCall.loadable_library_copy(built)
-                @test isfile(copied) && isfile(planted)
+                @test copied != path && isfile(copied) && isfile(path)
+                return path
             end
             if held === nothing
                 @test_skip "this file system offers no advisory locking"
             else
-                # "Container A" has exited. The kernel releases its lock.
-                @test RustCall._lease_state(planted) === :free
+                path = something(held)
+                @test RustCall._lease_state(path) === (Sys.iswindows() ? :none : :free)
                 RustCall._sweep_stale_generation_copies(built)
-                @test !isfile(planted)
-                @test !isfile(RustCall.generation_lease_path(planted))
+                @test !isfile(path)
+                @test !isfile(RustCall.generation_lease_path(path))
             end
             # A copy without a lease is still judged by the process table.
             unleased = joinpath(dir, "libns.rustcall.$(host).$(dead_pid).0badcafe.6.so")
@@ -140,13 +158,25 @@ end
         end
     end
 
-    @testset "a held lease of the chosen name moves the counter on" begin
+    @testset "a new generation leaves earlier copies intact" begin
         mktempdir() do dir
             built = joinpath(dir, "libbusy.so")
             write(built, "not a library")
             # Occupy the very next name this process would pick, from another
             # process, then copy: the copy lands on the following generation.
             next = RustCall.process_generation_path(built, RustCall.RELOAD_GENERATION[] + 1)
+            if Sys.iswindows()
+                # Without namespace collisions Windows uses the next name
+                # directly. A second copy must leave the first untouched.
+                @test RustCall._acquire_generation_lease(next) === nothing
+                @test RustCall.loadable_library_copy(built) == next
+                write(built, "new generation")
+                newer = RustCall.loadable_library_copy(built)
+                @test newer != next && newer != built
+                @test read(next, String) == "not a library"
+                @test read(newer, String) == "new generation"
+                return
+            end
             script = """
             using RustCall
             RustCall._acquire_generation_lease($(repr(next))) === true || (print("nolock"); exit(0))

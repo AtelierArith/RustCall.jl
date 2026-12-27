@@ -848,11 +848,17 @@ function _sweep_orphan_project_lease(lease_path::AbstractString)
     catch
         nothing
     end
-    if state === true
-        rm(lease_path; force = true)          # unlink while the lock is held
+    try
+        state === true || return false
+        # A Windows handle can prevent deletion. Windows owners use the pid
+        # fallback and never publish a replacement claim here. On Unix keep
+        # the lock through unlink so another sweep cannot take it first.
+        Sys.iswindows() && close(io)
+        rm(lease_path; force = true)
+        return true
+    finally
+        isopen(io) && close(io)
     end
-    close(io)
-    return state === true
 end
 
 # The directory whose manifest is the Cargo root of a build of `crate_path`:

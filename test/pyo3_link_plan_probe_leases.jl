@@ -1,5 +1,6 @@
 # Component tests loaded by test_pyo3_link_plan.jl.
 include("lease_holder.jl")
+include("fixture_permissions.jl")
 
 @testset "PyO3 link plan: probe leases" begin
     @testset "a project is claimed before it is visible (#437)" begin
@@ -11,8 +12,17 @@ include("lease_holder.jl")
         mktempdir() do parent
             dir = RustCall._new_shaped_project_dir(parent)
             lease = RustCall._publish_shaped_project_lease(parent, dir)
-            if lease === nothing
-                @test_skip "no advisory locking here (Windows, or a lockless volume)"
+            if Sys.iswindows()
+                @test isnothing(lease)
+                @test !isfile(RustCall.generation_lease_path(dir))
+                @test !isdir(dir)
+                mkpath(dir)
+                @test RustCall._sweep_abandoned_projects(parent) == 0
+                @test isdir(dir)
+                RustCall._remove_shaped_project(dir, lease)
+                @test !isdir(dir)
+            elseif lease === nothing
+                @test_skip "no advisory locking here"
             else
                 @test !isdir(dir)                       # claimed, not yet visible
                 @test isfile(RustCall.generation_lease_path(dir))
@@ -34,12 +44,22 @@ include("lease_holder.jl")
         mktempdir() do parent
             dir = RustCall._new_shaped_project_dir(parent)
             lease = RustCall._publish_shaped_project_lease(parent, dir)
+            if Sys.iswindows()
+                # Windows does not publish a sidecar. A shared volume can
+                # still contain a claim left by a process on another host.
+                @test isnothing(lease)
+                lease = open(RustCall.generation_lease_path(dir), "w")
+                @test RustCall._try_lock_lease(lease) === true
+            end
             if lease === nothing
                 @test_skip "no advisory locking here"
             else
-                @test RustCall._sweep_abandoned_projects(parent) == 0
-                @test isfile(RustCall.generation_lease_path(dir))
-                close(lease)                            # the owner dies here
+                try
+                    @test RustCall._sweep_abandoned_projects(parent) == 0
+                    @test isfile(RustCall.generation_lease_path(dir))
+                finally
+                    close(lease)                       # the owner dies here
+                end
                 @test RustCall._lease_state(dir) === :free
                 @test RustCall._sweep_abandoned_projects(parent) == 1
                 @test !isfile(RustCall.generation_lease_path(dir))
@@ -52,47 +72,42 @@ include("lease_holder.jl")
         # tree. If initialization throws, `_with_shaped_project` never receives
         # the tuple and so never cleans up; the failure path itself must. An
         # unreadable lockfile is the deterministic way to throw there.
-        if Sys.iswindows()
-            @test_skip "chmod-based failure is POSIX-only"
-        else
-            mktempdir() do root
-                mkpath(joinpath(root, "src"))
-                write(joinpath(root, "Cargo.toml"), """
-                [package]
-                name = "init_fail"
-                version = "0.1.0"
-                edition = "2021"
-                """)
-                write(joinpath(root, "src", "lib.rs"), "")
-                lock = joinpath(root, "Cargo.lock")
-                write(lock, "# unreadable\n")
-                chmod(lock, 0o000)
-                try
-                    readable = try
-                        open(io -> read(io), lock)
-                        true
-                    catch
-                        false
-                    end
-                    if readable
-                        @test_skip "this user ignores file permissions"
-                    else
-                        parent = joinpath(RustCall.crate_target_directory(root, :pyo3_wrapper),
-                                          "rustcall-pyo3-test")
-                        @test_throws Exception RustCall._wrapper_shaped_project(
-                            root, "rustcall-pyo3-test")
-                        entries = isdir(parent) ? readdir(parent) : String[]
-                        @test isempty(filter(startswith("project_"), entries))
-                        @test isempty(filter(endswith(".lease"), entries))
-                    end
-                finally
-                    chmod(lock, 0o644)
+        mktempdir() do root
+            mkpath(joinpath(root, "src"))
+            write(joinpath(root, "Cargo.toml"), """
+            [package]
+            name = "init_fail"
+            version = "0.1.0"
+            edition = "2021"
+            """)
+            write(joinpath(root, "src", "lib.rs"), "")
+            lock = joinpath(root, "Cargo.lock")
+            write(lock, "# unreadable\n")
+            with_fixture_permissions(lock, 0o000) do
+                readable = try
+                    open(io -> read(io), lock)
+                    true
+                catch err
+                    err isa Union{SystemError, Base.IOError} || rethrow()
+                    false
+                end
+                if readable
+                    @test_skip "this user ignores file permissions"
+                else
+                    parent = joinpath(RustCall.crate_target_directory(root, :pyo3_wrapper),
+                                      "rustcall-pyo3-test")
+                    @test_throws Union{SystemError, Base.IOError} RustCall._wrapper_shaped_project(
+                        root, "rustcall-pyo3-test")
+                    @test isdir(parent)
+                    entries = readdir(parent)
+                    @test isempty(filter(startswith("project_"), entries))
+                    @test isempty(filter(endswith(".lease"), entries))
                 end
             end
         end
     end
 
-    @testset "a paused owner keeps its project across pid namespaces (#437)" begin
+    @testset "a paused owner keeps its project before and after mkdir (#437)" begin
         # Synchronize the pause at the exact window #437 removed: the claim is
         # held, the directory does not exist yet, and the owner is stopped. A
         # sweep in another process must leave the claim alone; when the owner
@@ -103,7 +118,7 @@ include("lease_holder.jl")
             parent = $(repr(parent))
             dir = RustCall._new_shaped_project_dir(parent)
             lease = RustCall._publish_shaped_project_lease(parent, dir)
-            if lease === nothing
+            if lease === nothing && !Sys.iswindows()
                 print("nolock"); flush(stdout); exit(0)
             end
             println("ready"); println(dir); flush(stdout)
@@ -117,7 +132,13 @@ include("lease_holder.jl")
                 @test dirname(dir) == parent
                 @test !isdir(dir)
                 @test RustCall._sweep_abandoned_projects(parent) == 0
-                @test isfile(RustCall.generation_lease_path(dir))
+                if Sys.iswindows()
+                    @test !isfile(RustCall.generation_lease_path(dir))
+                    @test startswith(basename(dir), "project_$(getpid(holder))_")
+                    @test RustCall._process_alive(getpid(holder))
+                else
+                    @test isfile(RustCall.generation_lease_path(dir))
+                end
                 println(holder, "go"); flush(holder)
                 @test readline(holder) == "made"
                 @test isdir(dir)
@@ -128,7 +149,7 @@ include("lease_holder.jl")
                 @test_skip "no advisory locking here"
             else
                 dir = something(held)
-                @test RustCall._lease_state(dir) === :free
+                @test RustCall._lease_state(dir) === (Sys.iswindows() ? :none : :free)
                 @test RustCall._sweep_abandoned_projects(parent) == 1
                 @test !isdir(dir)
                 @test !isfile(RustCall.generation_lease_path(dir))

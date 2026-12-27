@@ -3,6 +3,7 @@ using RustCall
 using TOML
 
 include("source_helpers.jl")
+include("fixture_permissions.jl")
 
 # Where `Pkg.build("RustCall")` puts the ownership helper library and the
 # `rustcall-extract` CLI, and where a running RustCall looks for them again
@@ -219,10 +220,7 @@ _toolchain_required() =
         # an older or wrong-architecture product — and silently ignore a
         # successful build. The lookup therefore asks the same function the
         # build asks, first.
-        if Sys.iswindows()
-            @test_skip "needs POSIX directory permissions"
-        else
-            root = mktempdir()
+        mktempdir() do root
             frozen, live = joinpath(root, "frozen"), joinpath(root, "live")
             pkg = joinpath(live, "packages", "RustCall", "AbCdE")
             mkpath(joinpath(pkg, "src"))
@@ -242,23 +240,15 @@ _toolchain_required() =
             mkpath(stale_dir)
             stale = joinpath(stale_dir, RustCall.native_product_filename(:extractor))
             write(stale, "stale")
-            chmod(joinpath(frozen, "scratchspaces"), 0o555)
-            chmod(frozen, 0o555)
-
-            # Running as root ignores the mode bits; then there is nothing to
-            # assert, because the first depot really is writable.
-            writable = try
-                probe = joinpath(frozen, "scratchspaces", "probe")
-                touch(probe)
-                rm(probe; force = true)
-                true
-            catch
-                false
-            end
-
-            if writable
-                @test_skip "the frozen depot is writable (running as root?)"
-            else
+            scratch = joinpath(frozen, "scratchspaces")
+            with_fixture_permissions(scratch, 0o555) do
+                if !fixture_is_read_only(scratch)
+                    @test_skip "the frozen depot is writable (running as root?)"
+                    return
+                end
+                @test !RustCall._depot_is_writable(frozen)
+                @test RustCall._depot_is_writable(live)
+                @test isempty(readdir(joinpath(live, "scratchspaces")))
                 script = """
                 import Scratch
                 empty!(DEPOT_PATH)
@@ -275,7 +265,7 @@ _toolchain_required() =
                     read(`$(Base.julia_cmd()) --project=$(_REPO_ROOT) --startup-file=no -e $script`,
                          String)
                 end
-                lines = split(strip(out), '\n')
+                lines = readlines(IOBuffer(out))
                 built = lines[1]
                 candidates = [replace(l, "candidate: " => "") for l in lines[2:end]]
 
@@ -288,9 +278,8 @@ _toolchain_required() =
                                RustCall.native_product_filename(:extractor))
                 @test stale in candidates
                 @test findfirst(==(stale), candidates) > 1
+                @test read(stale, String) == "stale"
             end
-            chmod(frozen, 0o755)
-            chmod(joinpath(frozen, "scratchspaces"), 0o755)
         end
     end
 
