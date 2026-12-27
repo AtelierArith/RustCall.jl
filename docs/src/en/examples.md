@@ -398,20 +398,22 @@ results = parse_endpoint.(["localhost:8080", "localhost", "localhost:http", ":80
 
 ## Image processing
 
-An image is a large, flat buffer of bytes, which is the ideal shape for a
-Rust kernel: Julia keeps the image types and the plotting, Rust does the
-per-pixel loop in place. This example uses Images.jl for display.
+Julia packs each pixel into three bytes in RGB order. Rust updates those
+bytes in place, and Julia displays the result. The example uses `ImageCore`
+for the pixel types and `ImageShow` with `ImageIO` for PNG previews.
 
-To run it locally, install `Images` first:
+The documentation environment includes these packages. To run the example
+in your own RustCall environment, install them once.
 
 ```julia
 using Pkg
-Pkg.add("Images")
+Pkg.add(["ImageCore", "ImageIO", "ImageShow"])
 ```
 
 ```@example imageprocessing
 using RustCall
-using Images
+using ImageCore: RGB, N0f8, red, green, blue
+import ImageIO, ImageShow
 
 # Rust converts the buffer in place. `&mut [u8]` is the Julia vector's own memory.
 rust"""
@@ -477,6 +479,7 @@ end
 # Create sample image
 width, height = 256, 256
 original_img = create_sample_image(width, height)
+@assert showable(MIME"image/png"(), original_img) # hide
 nothing # hide
 ```
 
@@ -505,7 +508,9 @@ grayscale_img
 Let's verify the grayscale conversion worked correctly:
 
 ```@example imageprocessing
-# Check that R, G, B are equal (grayscale property)
+# Verify every pixel and inspect one sample.
+@assert all(p -> red(p) == green(p) == blue(p), grayscale_img)
+@assert red(grayscale_img[1, 1]) < red(grayscale_img[end, end])
 sample_pixel = grayscale_img[128, 128]
 println("Sample pixel at (128, 128):")
 println("  R = $(red(sample_pixel))")
@@ -521,11 +526,13 @@ println("  Grayscale verified: ", red(sample_pixel) == green(sample_pixel) == bl
 comparison = [original_img grayscale_img]
 ```
 
-!!! note "Running this example"
-    For `servedocs()`, make sure to run it from the docs environment:
-    ```julia
-    julia --project=docs -e 'using Pkg; Pkg.instantiate()'
-    julia --project=docs -e 'using LiveServer; servedocs()'
+!!! note "Previewing the images locally"
+    Run these commands from the repository root, then open
+    `docs/build/en/examples.html` in your browser.
+
+    ```sh
+    julia --project=docs -e 'using Pkg; Pkg.instantiate(); Pkg.build("RustCall")'
+    julia --project=docs docs/make.jl
     ```
 
 ## Using crates from crates.io

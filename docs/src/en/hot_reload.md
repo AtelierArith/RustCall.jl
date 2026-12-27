@@ -283,8 +283,12 @@ running inside it. See
   attempt, with `error === nothing` on success. An exception thrown by the
   callback is logged and does not stop the watcher.
 
-`RustCall.trigger_reload(lib_name)` rebuilds immediately, without waiting for
-the watcher, and returns whether the new library was loaded.
+The watcher and its callbacks use the global logger in effect when you
+enable hot reload. You can start the watcher inside a `with_logger` block or
+a notebook cell and keep it running after the output stream closes.
+
+`RustCall.trigger_reload(lib_name)` rebuilds immediately on the calling task,
+uses that task's logger and returns whether the new library was loaded.
 
 ## Turning it off
 

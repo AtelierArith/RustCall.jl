@@ -1,4 +1,4 @@
-<!-- Translation source: 960be32b16e7387ce39c1f3ca662c2e057d3b9c5; English counterpart: ../en/hot_reload.md. -->
+<!-- Translation source: ../en/hot_reload.md. -->
 # [ホットリロード](@id Hot-Reload)
 
 Rust ソースの変更を検出してクレートを再ビルドし、実行中の Julia でライブラリを置換します。生成済みモジュールはそのまま、次の呼び出しから新コードを使います。
@@ -132,7 +132,10 @@ RustCall.enable_hot_reload_for_crate(B)   # rebuilds deps/my_crate, debug, with 
 - 連続保存を1ビルドにまとめ、ビルド中の変更は直後に再実行します。
 - `callback=(lib_name,success,error)->...`：成功時の error は `nothing`。コールバック例外はログに出して監視を続けます。
 
-`trigger_reload(lib_name)` は監視を待たず実行し、読み込み成功を返します。
+監視タスクと、そこで実行するコールバックは、監視開始時のグローバルロガーを使います。
+`with_logger` ブロックやノートブックのセル内で監視を開始すると、一時的な出力先が閉じた後も監視を続けられます。
+
+`RustCall.trigger_reload(lib_name)` は呼び出し元のタスクとロガーで直ちに再ビルドし、読み込みに成功したかを返します。
 
 ## [停止](@id Turning-it-off)
 

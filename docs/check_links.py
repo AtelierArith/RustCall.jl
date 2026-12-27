@@ -1,4 +1,4 @@
-"""Check local links and search results in Documenter's rendered pages."""
+"""Check local links, images and search results in Documenter's rendered pages."""
 
 import json
 from html.parser import HTMLParser
@@ -20,6 +20,8 @@ class Page(HTMLParser):
             self.ids.add(attrs["id"])
         if tag == "a" and attrs.get("href"):
             self.links.add(attrs["href"])
+        if tag == "img" and attrs.get("src"):
+            self.links.add(attrs["src"])
 
 
 def check_target(pages, source, href):
@@ -49,7 +51,7 @@ def check_language(root):
     for source, page in pages.items():
         for href in page.links:
             if not check_target(pages, source, href):
-                failures.append(f"{source.relative_to(root.parent)} -> {href}")
+                failures.append(f"{source.relative_to(root.parent).as_posix()} -> {href}")
     for entry in index:
         href = entry["location"]
         if not check_target(pages, root / "index.html", href):
