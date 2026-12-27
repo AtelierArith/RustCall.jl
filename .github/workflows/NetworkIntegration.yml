@@ -4,10 +4,8 @@
 # build Cargo projects against serde_json, regex, uuid and ndarray. They used
 # to run on every push, so a crates.io hiccup or rate limit turned unrelated
 # pull requests red and every run paid for the downloads. They are opt-in now,
-# and this is the job that opts in. On Linux also run the threaded and
-# PythonCall integrations and reject any skipped or broken tests. Other
-# platforms keep the focused network tests because some unrelated tests
-# require POSIX features.
+# and this is the job that opts in. All platforms also exercise PythonCall
+# and threading. Each macOS and Windows shard uses its own Julia depot.
 #
 # Scheduled runs tolerate registry outages. Manual runs report failures so
 # a pre-release check can distinguish a complete run from a failed step.
@@ -21,19 +19,19 @@ on:
 
 jobs:
   network-integration:
-    name: Network integration - Julia ${{ matrix.julia }} - ${{ matrix.os }}
+    name: Network integration - Julia ${{ matrix.julia }} - ${{ matrix.os }}${{ matrix.shard && format(' - shard {0}', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ github.event_name == 'schedule' }}
     strategy:
       fail-fast: false
       matrix:
         julia: ['1']
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
-        # Exercise PythonCall and generated bindings at the lower bound.
+        os: [macos-latest, windows-latest]
+        shard: ['1', '2']
         include:
+          # Linux runs all files together, also at the lower Julia bound.
+          - os: ubuntu-latest
+            julia: '1'
           - os: ubuntu-latest
             julia: '1.12.0'
     steps:
@@ -42,6 +40,20 @@ jobs:
         with:
           version: ${{ matrix.julia }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        id: python
+        with:
+          python-version: '3.13'
+      - name: Use a short temp path and one Python for PyO3 and PythonCall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JULIA_PYTHONCALL_EXE=${{ steps.python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JULIA_CONDAPKG_BACKEND=Null" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          python -m pip install numpy
       - uses: julia-actions/cache@v2
       - uses: Swatinem/rust-cache@v2
         with:
@@ -49,17 +61,10 @@ jobs:
             deps/rustcall_helpers -> target
             deps/rustcall_extract -> target
       - uses: julia-actions/julia-buildpkg@v1
-      - name: Build the release extractor
-        working-directory: deps/rustcall_extract
-        run: cargo build --release
       - uses: julia-actions/julia-runtest@v1
         env:
-          JULIA_NUM_THREADS: ${{ runner.os == 'Linux' && '4' || '1' }}
+          JULIA_NUM_THREADS: '4'
+          RUSTCALL_CI_SHARD: ${{ matrix.shard || '' }}
           RUSTCALL_EXTRACT: ${{ github.workspace }}/deps/rustcall_extract/target/release/rustcall-extract${{ runner.os == 'Windows' && '.exe' || '' }}
-          RUSTCALL_RUN_SERDE_TESTS: 'true'
-          RUSTCALL_RUN_REGEX_TESTS: 'true'
-          RUSTCALL_RUN_UUID_TESTS: 'true'
-          RUSTCALL_RUN_CHRONO_TESTS: 'true'
-          RUSTCALL_RUN_HEAVY_INTEGRATION_TESTS: 'true'
         with:
-          test_args: ${{ runner.os == 'Linux' && '--full --jobs=2' || '--jobs=2 test_external_crates test_ndarray test_phase4_ndarray' }}
+          test_args: --full --jobs=2

@@ -370,9 +370,10 @@ end
         # profile and `PYO3_PYTHON` (PR #515 review, raised on #521). This
         # crate has no `cdylib` target, so the `#[julia]` path's probe would
         # have been the wrapper-shaped one; the host builds it as its own root.
-        python = Sys.which("python3")
-        if python === nothing
-            @test_skip "no python3 on PATH for pyo3's build script"
+        python = get(ENV, "PYO3_PYTHON", "")
+        isempty(python) && (python = RustCall._python_executable_on_path())
+        if isempty(python)
+            @test_skip "pyo3's build script needs a Python interpreter"
         else
             write(joinpath(dir, "Cargo.toml"),
                   replace(read(joinpath(dir, "Cargo.toml"), String),

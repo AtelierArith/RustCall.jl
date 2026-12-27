@@ -329,21 +329,42 @@ end
 
 @testset "the lint keeps short-id locations in src/artifacts/short_name.jl (#504)" begin
     lint = joinpath(pkgdir(RustCall), "scripts", "lint_artifact_identity.sh")
-    if Sys.iswindows() || Sys.which("bash") === nothing
+    # Git for Windows supplies Bash and grep. Avoid a Windows Subsystem for
+    # Linux launcher called bash.exe, which cannot use these native paths.
+    bash = if Sys.iswindows()
+        git = Sys.which("git")
+        candidate = isnothing(git) ? "" : normpath(dirname(git), "..", "bin", "bash.exe")
+        isfile(candidate) ? candidate : nothing
+    else
+        Sys.which("bash")
+    end
+    if isnothing(bash)
         @test_skip "bash is required to run the lint"
     else
-        @test success(pipeline(`bash $lint $(joinpath(pkgdir(RustCall), "src"))`;
-                               stdout = devnull, stderr = devnull))
+        # Lint relative to the directory so a drive letter never gets parsed
+        # as the filename/line separator in grep's output.
+        function passes_lint(dir)
+            script = Sys.iswindows() ? replace(lint, '\\' => '/') : lint
+            cmd = Cmd(`$bash $script .`; dir)
+            if Sys.iswindows()
+                tools = normpath(dirname(bash), "..", "usr", "bin")
+                cmd = addenv(cmd, "PATH" => tools * ";" * ENV["PATH"])
+            end
+            return success(pipeline(cmd; stdout = devnull, stderr = devnull))
+        end
+        @test passes_lint(joinpath(pkgdir(RustCall), "src"))
         mktempdir() do dir
-            bad(text) = (write(joinpath(dir, "bad.jl"), text);
-                         success(pipeline(`bash $lint $dir`; stdout = devnull, stderr = devnull)))
+            function lint_sample(text)
+                write(joinpath(dir, "bad.jl"), text)
+                return passes_lint(dir)
+            end
             # A short id in a path, unmarked or falsely marked, fails...
-            @test !bad("p = joinpath(root, artifact_short_id(key))\n")
-            @test !bad("p = joinpath(root, artifact_short_id(key)) # short-id: label\n")
-            @test !bad("n = \"pkg_\$(artifact_short_id(key))\"\n")
+            @test !lint_sample("p = joinpath(root, artifact_short_id(key))\n")
+            @test !lint_sample("p = joinpath(root, artifact_short_id(key)) # short-id: label\n")
+            @test !lint_sample("n = \"pkg_\$(artifact_short_id(key))\"\n")
             # ...a marked label passes, as does the helper itself.
-            @test bad("n = \"rust_\$(artifact_short_id(key))\" # short-id: label\n")
-            @test bad("p = short_name_path(root, key)\n")
+            @test lint_sample("n = \"rust_\$(artifact_short_id(key))\" # short-id: label\n")
+            @test lint_sample("p = short_name_path(root, key)\n")
         end
     end
 end

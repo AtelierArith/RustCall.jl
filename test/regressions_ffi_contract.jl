@@ -27,6 +27,15 @@ end
         #[julia]
         pub fn rc245_add_u128(a: u128, b: u128) -> u128 { a + b }
         #[julia]
+        pub fn rc245_bump_signed(slot: *mut i128, delta: i64) {
+            // The caller owns one initialized integer for this entire call.
+            unsafe { slot.write_unaligned(slot.read_unaligned() + i128::from(delta)); }
+        }
+        #[julia]
+        pub fn rc245_bump_unsigned(slot: *mut u128, delta: u64) {
+            unsafe { slot.write_unaligned(slot.read_unaligned() + u128::from(delta)); }
+        }
+        #[julia]
         pub fn rc245_upper(c: char) -> char { c.to_ascii_uppercase() }
         #[julia]
         pub struct Rc245Small { a: u16, b: i8, c: usize }
@@ -35,17 +44,19 @@ end
         }
         """
 
-        # 128-bit integers survive the boundary intact, which they cannot do
-        # through an `Any` or `Int64` slot.
-        #
-        # Not on `x86_64-pc-windows-msvc`: MSVC has no native 128-bit integer,
-        # so Rust and Julia disagree on how to pass one across `extern "C"`
-        # there (rust-lang/rust#54341). The contract row is still right — the C
-        # slot is a 128-bit integer — but no amount of Julia-side mapping makes
-        # the two ABIs agree, so the round trip is only asserted where they do.
-        if Sys.iswindows()
-            @test_skip "i128 / u128 do not round-trip through the MSVC C ABI"
-        else
+        # Passing a pointer is the documented portable ABI, including MSVC.
+        # Check a negative high word and a carry out of the low word.
+        signed = Int128[-(Int128(1) << 100)]
+        unsigned = UInt128[(UInt128(1) << 120) - 1]
+        GC.@preserve signed unsigned begin
+            rc245_bump_signed(pointer(signed), Int64(3))
+            rc245_bump_unsigned(pointer(unsigned), UInt64(7))
+        end
+        @test only(signed) === -(Int128(1) << 100) + 3
+        @test only(unsigned) === (UInt128(1) << 120) + 6
+
+        # Also test by-value slots where the C ABIs agree (rust-lang/rust#54341).
+        if !Sys.iswindows()
             @test rc245_add_i128(Int128(1) << 100, Int128(3)) === (Int128(1) << 100) + 3
             @test rc245_add_u128(UInt128(1) << 120, UInt128(7)) === (UInt128(1) << 120) + 7
         end

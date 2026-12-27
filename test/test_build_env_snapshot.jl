@@ -21,6 +21,7 @@ using RustCall
 using RustToolChain: cargo
 
 include("source_helpers.jl")
+include("tool_stub.jl")
 
 const _BESN_ROOT = dirname(dirname(pathof(RustCall)))
 const _BESN_SAMPLE = joinpath(@__DIR__, "fixtures", "sample_crate")
@@ -321,17 +322,14 @@ end
     end
 
     @testset "PATH lookups and interpreters use the snapshot's PATH" begin
-        if Sys.iswindows()
-            @test_skip "shell-script interpreters are a Unix fixture"
+        if !RustCall.check_rustc_available()
+            @test_skip "rustc is required to build the PATH fixtures"
         else
             mktempdir() do dir
-                fake = joinpath(dir, "python3-config")
-                write(fake, "#!/bin/sh\necho -L$(dir)\n")
-                chmod(fake, 0o755)
-                python = joinpath(dir, "python3")
-                write(python, "#!/bin/sh\necho /besn/fake/python3\n")
-                chmod(python, 0o755)
-                s = withenv("PATH" => dir * ":" * get(ENV, "PATH", "")) do
+                fake = build_tool_stub(dir, "python3-config"; reply = "-L$(dir)")
+                build_tool_stub(dir, "python3"; reply = "/besn/fake/python3")
+                separator = Sys.iswindows() ? ';' : ':'
+                s = withenv("PATH" => join((dir, get(ENV, "PATH", "")), separator)) do
                     RustCall.BuildEnvSnapshot()
                 end
                 # The process PATH does not have `dir`; the snapshot's does.
@@ -370,19 +368,17 @@ end
     end
 
     @testset "an interpreter replaced in place is refused" begin
-        if Sys.iswindows()
-            @test_skip "shell-script interpreters are a Unix fixture"
+        if !RustCall.check_rustc_available()
+            @test_skip "rustc is required to build the stand-in interpreter"
         else
             mktempdir() do dir
-                python = joinpath(dir, "python3")
-                write(python, "#!/bin/sh\necho CPython-one\n")
-                chmod(python, 0o755)
+                python = build_tool_stub(dir, "python3"; reply = "CPython-one")
                 s = RustCall.BuildEnvSnapshot()
                 fingerprint = RustCall._python_interpreter_fingerprint(s, python)
                 @test fingerprint == "CPython-one"
                 @test RustCall._verify_build_interpreter(s, python, fingerprint, "besn") === nothing
                 # Replaced in place: same path, another Python.
-                write(python, "#!/bin/sh\necho CPython-two\n")
+                build_tool_stub(dir, "python3"; reply = "CPython-two")
                 err = try
                     RustCall._verify_build_interpreter(s, python, fingerprint, "besn")
                     nothing
@@ -415,11 +411,8 @@ end
     # A `PATH` entry whose `python3` / `python` answer as another interpreter,
     # so a build that consulted the live `PATH` after the snapshot records it.
     fake_bin = mktempdir()
-    if !Sys.iswindows()
-        for exe in ("python3", "python")
-            write(joinpath(fake_bin, exe), "#!/bin/sh\necho /besn/fake/python3\n")
-            chmod(joinpath(fake_bin, exe), 0o755)
-        end
+    for exe in ("python3", "python")
+        build_tool_stub(fake_bin, exe; reply = "/besn/fake/python3")
     end
     sep = Sys.iswindows() ? ";" : ":"
     # What another task does to `ENV` right after the snapshot: a `RUSTFLAGS`
@@ -517,7 +510,7 @@ end
                     @test isempty(RustCall._build_record_mismatch(record, RustCall.BuildEnvSnapshot()))
                     @test !haskey(record_env(record), "RUSTFLAGS") ||
                           record_env(record)["RUSTFLAGS"] != "present:--rustcall-481-not-a-flag"
-                    Sys.iswindows() || @test not_fake(record)
+                    @test not_fake(record)
                     # The key: the name recomputed now is the module's name.
                     @test RustCall._crate_hot_reload_name(crate) == record.lib_name
                     @test record.kind === (cdylib ? :direct : :wrapper)
@@ -543,7 +536,7 @@ end
             try
                 @test Base.invokelatest(Base.invokelatest(getglobal, m, :besn_value)) == 481
                 @test isempty(RustCall._build_record_mismatch(record, RustCall.BuildEnvSnapshot()))
-                Sys.iswindows() || @test not_fake(record)
+                @test not_fake(record)
             finally
                 RustCall.unload_library(record.lib_name; close = true)
             end
@@ -614,10 +607,8 @@ end
     # load-time check then *refuses* the wrapper under the new interpreter.
     @testset "the PyO3 wrapper's record is the verified plan's, not a later probe" begin
         plan = RustCall.pyo3_link_plan(_BESN_PYO3_ONLY)
-        if Sys.iswindows()
-            @test_skip "shell-script interpreters are a Unix fixture"
-        elseif plan.mode !== :link_libpython || !_linkable_python_library(plan.rpath) ||
-               isempty(plan.interpreter)
+        if plan.mode !== :link_libpython || !_linkable_python_library(plan.rpath) ||
+           isempty(plan.interpreter)
             @test_skip "no linkable Python here: the PyO3 wrapper crate cannot be built"
         else
             fingerprint(record) = Dict{String, String}(record.build_env)["<python fingerprint>"]
@@ -640,16 +631,14 @@ end
                 mktempdir() do dir
                     # An interpreter the build pins by path, which the test can
                     # replace in place: first the real one, then another Python.
-                    python = joinpath(dir, "python3")
-                    write(python, "#!/bin/sh\nexec $(repr(plan.interpreter)) \"\$@\"\n")
-                    chmod(python, 0o755)
+                    python = build_tool_stub(dir, "python3"; python = plan.interpreter)
                     before = RustCall._python_interpreter_fingerprint(python)
                     @test !isempty(before)
                     swapped = Ref(false)
                     hook = stage -> begin
                         (stage === :verified && !swapped[]) || return
                         swapped[] = true
-                        write(python, "#!/bin/sh\necho CPython-replaced-485\n")
+                        build_tool_stub(dir, "python3"; reply = "CPython-replaced-485")
                     end
                     record = withenv("PYO3_PYTHON" => python) do
                         task_local_storage(build, RustCall._AFTER_BUILD_ENV_SNAPSHOT, hook)
@@ -670,7 +659,7 @@ end
     end
 
     @testset "the PyO3 host path" begin
-        python = something(Sys.which("python3"), Sys.which("python"), "")
+        python = RustCall._python_executable_on_path()
         if isempty(python) || isempty(RustCall._pyo3_extension_interpreter_probe(python)[1])
             @test_skip "no Python interpreter to build the host extension for"
         else
