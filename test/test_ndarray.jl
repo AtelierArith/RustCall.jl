@@ -142,15 +142,23 @@ if RUN_HEAVY_INTEGRATION_TESTS
 
             #[no_mangle]
             pub extern "C" fn ndarray_sum(ptr: *const f64, len: usize) -> f64 {
-                let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+                let slice: &[f64] = if len == 0 {
+                    &[]
+                } else {
+                    unsafe { std::slice::from_raw_parts(ptr, len) }
+                };
                 let arr = Array1::from(slice.to_vec());
                 arr.sum()
             }
             """
 
             data = [1.0, 2.0, 3.0, 4.0, 5.0]
-            result = @rust ndarray_sum(pointer(data), length(data))::Float64
+            result = GC.@preserve data begin
+                @rust ndarray_sum(pointer(data), Csize_t(length(data)))::Float64
+            end
             @test result ≈ 15.0
+            empty_ptr = Ptr{Float64}(C_NULL)
+            @test (@rust ndarray_sum(empty_ptr, Csize_t(0))::Float64) === 0.0
         end
     end
 else

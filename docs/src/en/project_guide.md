@@ -351,13 +351,17 @@ cd deps/rustcall_julia_macros && cargo test --all-features
 
 ## Benchmarks
 
-The repository includes benchmark scripts comparing native Julia paths with `@rust`.
+The benchmark project uses this checkout through a relative path in `[sources]`.
+Build the native tools first. The smoke test checks that the scripts run and
+return the expected results. Use the individual scripts for measurements.
 
 ```bash
+julia --project deps/build.jl
+julia --threads=3 --project=benchmark benchmark/smoke.jl
 julia --project=benchmark benchmark/benchmarks.jl
 julia --project=benchmark benchmark/benchmarks_arrays.jl
 julia --project=benchmark benchmark/benchmarks_generics.jl
-julia --project=benchmark benchmark/benchmarks_ownership.jl
+julia --threads=4 --project=benchmark benchmark/benchmarks_ownership.jl
 ```
 
 ## Development Setup

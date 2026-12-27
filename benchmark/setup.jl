@@ -1,24 +1,15 @@
-# Resolve the benchmark environment against the repository checkout.
-#
-# `BenchmarkTools` is a benchmark-only dependency (issue #260), so the scripts
-# run under `--project=benchmark` rather than under the package project. That
-# environment declares `RustCall` as a dependency but cannot know where the
-# checkout is, so this file develops it from the parent directory the first
-# time and instantiates.
-#
-# Every benchmark script includes this file before `using RustCall`.
+# [sources] locates this checkout without writing an absolute Pkg.develop path
+# into the tracked benchmark project on its first use.
 
 import Pkg
 
-const _REPO_ROOT = normpath(joinpath(@__DIR__, ".."))
-const _BENCH_PROJECT = normpath(joinpath(@__DIR__, "Project.toml"))
-
 let active = Base.active_project()
-    if active !== nothing && normpath(active) == _BENCH_PROJECT
-        if !isfile(joinpath(@__DIR__, "Manifest.toml"))
-            Pkg.develop(Pkg.PackageSpec(path = _REPO_ROOT))
-        end
+    if active !== nothing && samefile(active, joinpath(@__DIR__, "Project.toml"))
         Pkg.instantiate()
+        entry = Base.find_package("RustCall")
+        expected = joinpath(@__DIR__, "..", "src", "RustCall.jl")
+        entry !== nothing && samefile(entry, expected) ||
+            error("The benchmark environment must use this checkout. Run Pkg.resolve() in --project=benchmark.")
     elseif Base.identify_package("BenchmarkTools") === nothing
         # Some other environment is active — most likely the package project,
         # which is where these scripts used to run. `BenchmarkTools` is not a

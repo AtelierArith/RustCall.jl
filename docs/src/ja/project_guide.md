@@ -177,13 +177,17 @@ cd deps/rustcall_julia_macros && cargo test --all-features
 
 ## [ベンチマーク](@id Benchmarks)
 
-Julia と Rust の経路を比較します。
+ベンチマーク環境では `[sources]` の相対パスで作業中の RustCall を読み込みます。
+ネイティブツールをビルドしてから、`smoke.jl` で各スクリプトの実行結果を確認できます。
+実際に時間を測るときは個別のスクリプトを実行します。
 
 ```bash
+julia --project deps/build.jl
+julia --threads=3 --project=benchmark benchmark/smoke.jl
 julia --project=benchmark benchmark/benchmarks.jl
 julia --project=benchmark benchmark/benchmarks_arrays.jl
 julia --project=benchmark benchmark/benchmarks_generics.jl
-julia --project=benchmark benchmark/benchmarks_ownership.jl
+julia --threads=4 --project=benchmark benchmark/benchmarks_ownership.jl
 ```
 
 ## [開発環境](@id Development-Setup)
