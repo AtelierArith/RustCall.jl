@@ -17,6 +17,28 @@ const _ROOT = dirname(@__DIR__)
 const _PUBLISHED_CRATES = ("rustcall_julia_core", "rustcall_julia_macros",
                            "rustcall_julia_macros_impl")
 
+# Reuse the real macro dependency graph recorded by Cargo. Generating a new
+# lockfile with --offline still needs the registry index and depends on which
+# other tests have already run. Only the local test packages change here.
+function _write_probe_lock(root, member, extra_paths...)
+    graph = TOML.parsefile(joinpath(@__DIR__, "fixtures", "sample_crate", "Cargo.lock"))
+    packages = graph["package"]
+    probe = only(p for p in packages if p["name"] == "sample_crate")
+    @test probe["dependencies"] == ["rustcall_julia_macros"]
+    package(dir) = TOML.parsefile(joinpath(dir, "Cargo.toml"))["package"]
+    main = package(member)
+    probe["name"] = main["name"]
+    probe["version"] = main["version"]
+    for path in extra_paths
+        dep = package(path)
+        push!(probe["dependencies"], dep["name"])
+        push!(packages, Dict("name" => dep["name"], "version" => dep["version"]))
+    end
+    open(joinpath(root, "Cargo.lock"), "w") do io
+        TOML.print(io, graph; sorted = true)
+    end
+end
+
 @testset "manifest schema identifier follows the release (#372)" begin
     project = TOML.parsefile(joinpath(_ROOT, "Project.toml"))
     release = VersionNumber(project["version"])
@@ -586,21 +608,18 @@ const _PUBLISHED_CRATES = ("rustcall_julia_core", "rustcall_julia_macros",
     @testset "a @rust_crate key survives a patch bump of a path dependency" begin
         # End to end through `compute_crate_hash`. A crate takes the *real*
         # `deps/rustcall_julia_macros` by path — what a user crate does — and
-        # its lockfile records that crate's version; rewriting that one line
-        # as a patch release would must not move the key. A second path
-        # dependency is a fork *named* `rustcall_julia_macros`: a name is not
-        # provenance, so bumping it moves the key, as does bumping any other
-        # path dependency, as does a source change.
-        if !RustCall.check_rustc_available()
-            @test_skip "needs cargo to resolve the local dependency graph"
-        else
-            mktempdir() do dir
-                dep = joinpath(dir, "fork_macros"); crate = joinpath(dir, "probe_crate")
+        # its lockfile records that crate's version. Changing only that line
+        # must leave the key intact. Changes to other dependencies, including
+        # a renamed fork, must still move the key.
+        mktempdir() do dir
+            withenv("CARGO_HOME" => joinpath(dir, "empty"), "CARGO_NET_OFFLINE" => "true") do
+                dep = joinpath(dir, "fork_macros")
+                crate = joinpath(dir, "probe_crate")
                 other = joinpath(dir, "probe_dep")
                 real = joinpath(_ROOT, "deps", "rustcall_julia_macros")
-                for (root, name, body) in ((dep, "rustcall_julia_macros", "pub fn helper() -> i32 { 1 }"),
-                                           (other, "probe_dep", "pub fn other() -> i32 { 1 }"),
-                                           (crate, "probe_crate", "pub fn answer() -> i32 { 42 }"))
+                for (root, body) in ((dep, "pub fn helper() -> i32 { 1 }"),
+                                     (other, "pub fn other() -> i32 { 1 }"),
+                                     (crate, "pub fn answer() -> i32 { 42 }"))
                     mkpath(joinpath(root, "src"))
                     write(joinpath(root, "src", "lib.rs"), body)
                 end
@@ -613,7 +632,7 @@ const _PUBLISHED_CRATES = ("rustcall_julia_core", "rustcall_julia_macros",
                     [lib]
                     crate-type = ["rlib"]
                     """
-                write(joinpath(dep, "Cargo.toml"), manifest("rustcall_julia_macros", "0.4.0"))
+                write(joinpath(dep, "Cargo.toml"), manifest("fork_macros", "0.4.0"))
                 write(joinpath(other, "Cargo.toml"), manifest("probe_dep", "0.1.0"))
                 write(joinpath(crate, "Cargo.toml"), """
                     [package]
@@ -626,19 +645,10 @@ const _PUBLISHED_CRATES = ("rustcall_julia_core", "rustcall_julia_macros",
 
                     [dependencies]
                     rustcall_julia_macros = { path = $(repr(real)) }
-                    fork_macros = { path = "../fork_macros", package = "rustcall_julia_macros" }
+                    fork_macros = { path = "../fork_macros" }
                     probe_dep = { path = "../probe_dep" }
                     """)
-                # Two packages named `rustcall_julia_macros` cannot share one
-                # graph, so the fork is renamed at the manifest level too.
-                write(joinpath(dep, "Cargo.toml"), manifest("fork_macros", "0.4.0"))
-                write(joinpath(crate, "Cargo.toml"), replace(read(joinpath(crate, "Cargo.toml"), String),
-                    "fork_macros = { path = \"../fork_macros\", package = \"rustcall_julia_macros\" }" =>
-                    "fork_macros = { path = \"../fork_macros\" }"))
-                resolve() = for root in (dep, other, crate)
-                    run(pipeline(Cmd(`cargo generate-lockfile --offline`; dir = root); stdout = devnull, stderr = devnull))
-                end
-                resolve()
+                _write_probe_lock(crate, crate, dep, other)
                 info = RustCall.scan_crate(crate)
                 key = RustCall.compute_crate_hash(info)
                 lockfile = joinpath(crate, "Cargo.lock")
@@ -657,12 +667,12 @@ const _PUBLISHED_CRATES = ("rustcall_julia_core", "rustcall_julia_macros",
                 # crate may read `env!("CARGO_PKG_VERSION")`. So does a bump
                 # of the fork, whatever it is called.
                 write(joinpath(other, "Cargo.toml"), manifest("probe_dep", "0.1.1"))
-                resolve()
+                _write_probe_lock(crate, crate, dep, other)
                 RustCall._artifact_reset_digest_caches!()
                 bumped_other = RustCall.compute_crate_hash(RustCall.scan_crate(crate))
                 @test bumped_other != key
                 write(joinpath(dep, "Cargo.toml"), manifest("fork_macros", "0.4.1"))
-                resolve()
+                _write_probe_lock(crate, crate, dep, other)
                 RustCall._artifact_reset_digest_caches!()
                 bumped_fork = RustCall.compute_crate_hash(RustCall.scan_crate(crate))
                 @test bumped_fork != bumped_other
@@ -700,7 +710,7 @@ const _PUBLISHED_CRATES = ("rustcall_julia_core", "rustcall_julia_macros",
                     [dependencies]
                     rustcall_julia_macros = { workspace = true }
                     """)
-                run(pipeline(Cmd(`cargo generate-lockfile --offline`; dir = ws); stdout = devnull, stderr = devnull))
+                _write_probe_lock(ws, member)
                 @test RustCall._rustcall_release_names_in(ws) ==
                       Set(["rustcall_julia_macros", "rustcall_julia_macros_impl", "rustcall_julia_core"])
                 @test isempty(RustCall._rustcall_release_names_in(member))
