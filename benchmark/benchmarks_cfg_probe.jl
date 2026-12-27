@@ -1,5 +1,5 @@
 # Cost of always asking Cargo for current cfg (#291).
-# Run: julia --project benchmark/benchmarks_cfg_probe.jl
+# Run: julia --project=benchmark benchmark/benchmarks_cfg_probe.jl
 # An isolated, dependency-free crate: not a prediction for large workspaces.
 include(joinpath(@__DIR__, "setup.jl"))
 

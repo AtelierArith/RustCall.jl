@@ -272,9 +272,21 @@ end
 """
     julia_string_to_rust(s::String) -> RustStr
 
-Convert a Julia String to a RustStr (borrowed reference).
-Note: The returned RustStr is only valid while the Julia String exists.
-For FFI, you typically want to use Cstring instead.
+Borrow the UTF-8 bytes of `s` without copying. The length counts bytes,
+including any embedded zeroes. Keep `s` alive with `GC.@preserve` until
+the last use of the pointer.
+
+An empty string has a null pointer and length zero. A Rust caller must
+handle that pair before constructing a slice with `from_raw_parts`.
+
+```julia
+text = "果物🍊"
+GC.@preserve text begin
+    view = RustCall.julia_string_to_rust(text)
+    @assert view.len == ncodeunits(text)
+    @assert RustCall.rust_str_to_julia(view) == text
+end
+```
 """
 function julia_string_to_rust(s::String)
     if isempty(s)

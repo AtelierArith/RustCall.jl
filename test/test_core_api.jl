@@ -183,18 +183,16 @@ using Test
         # cconvert returns the original string, unsafe_convert converts to Cstring
         @test cs isa String  # cconvert returns String, unsafe_convert is called at ccall time
 
-        # Test cstring_to_julia_string (with a mock Cstring)
-        # Note: This requires a valid Cstring pointer, so we'll skip direct testing
-        # The conversion will be tested in actual Rust function calls
-
-        # Test julia_string_to_rust
-        rs = RustCall.julia_string_to_rust("world")
-        @test rs isa RustCall.RustStr
-        @test rs.len == 5
-
-        # Test rust_str_to_julia
-        s3 = RustCall.rust_str_to_julia(rs)
-        @test s3 == "world"
+        # RustStr borrows exactly the UTF-8 bytes, including embedded zeroes.
+        for text in ("world", "果物🍊", "a\0b", "")
+            GC.@preserve text begin
+                rs = RustCall.julia_string_to_rust(text)
+                @test rs isa RustCall.RustStr
+                @test rs.len == ncodeunits(text)
+                @test (rs.ptr == C_NULL) == isempty(text)
+                @test RustCall.rust_str_to_julia(rs) == text
+            end
+        end
 
         # One ptr+len -> String copy for every view and buffer (#646).
         bytes = Vector{UInt8}("héllo")

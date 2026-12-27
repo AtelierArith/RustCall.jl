@@ -1,14 +1,18 @@
-# Environment for the benchmark scripts (issue #260).
-#
-# `BenchmarkTools` is not a runtime dependency of RustCall — only these
-# scripts use it — so it lives here rather than in the package's `[deps]`.
-# `RustCall` itself is resolved from the repository checkout by
-# `benchmark/setup.jl`, which every script loads first.
-
 [deps]
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 RustCall = "7ac5b1a4-9e37-4f0e-9aa3-3305a66bfb1c"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+RustCall = { path = ".." }
 
 [compat]
 BenchmarkTools = "1.6.3"
+Pkg = "1"
+Printf = "1"
+Statistics = "1"
+Test = "1"
 julia = "1.12"

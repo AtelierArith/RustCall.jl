@@ -62,6 +62,9 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
 
                 #[no_mangle]
                 pub extern "C" fn json_is_valid_object(ptr: *const u8, len: usize) -> bool {
+                    if len == 0 {
+                        return false;
+                    }
                     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
                     let s = match std::str::from_utf8(slice) {
                         Ok(s) => s,
@@ -74,20 +77,20 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
                 }
                 """
 
-                # Valid JSON object
-                valid_json = """{"name": "test", "value": 42}"""
-                result = @rust json_is_valid_object(pointer(Vector{UInt8}(valid_json)), length(valid_json))::Bool
-                @test result == true
-
-                # Invalid JSON
-                invalid_json = "not json"
-                result = @rust json_is_valid_object(pointer(Vector{UInt8}(invalid_json)), length(invalid_json))::Bool
-                @test result == false
-
-                # Valid JSON but not an object
-                json_array = "[1, 2, 3]"
-                result = @rust json_is_valid_object(pointer(Vector{UInt8}(json_array)), length(json_array))::Bool
-                @test result == false
+                for (text, expected) in (
+                    ("""{"name": "test", "value": 42}""", true),
+                    ("""{"果物": "みかん🍊"}""", true),
+                    ("", false),
+                    ("not json", false),
+                    ("[1, 2, 3]", false),
+                )
+                    # The Rust view borrows the string and counts UTF-8 bytes.
+                    result = GC.@preserve text begin
+                        bytes = RustCall.julia_string_to_rust(text)
+                        @rust json_is_valid_object(bytes.ptr, bytes.len)::Bool
+                    end
+                    @test result === expected
+                end
             end
         end
     else
@@ -117,8 +120,18 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
                     pattern_ptr: *const u8,
                     pattern_len: usize
                 ) -> i32 {
-                    let text_slice = unsafe { std::slice::from_raw_parts(text_ptr, text_len) };
-                    let pattern_slice = unsafe { std::slice::from_raw_parts(pattern_ptr, pattern_len) };
+                    // RustStr uses a null pointer for an empty string.
+                    // Both empty input and an empty pattern are valid here.
+                    let text_slice: &[u8] = if text_len == 0 {
+                        &[]
+                    } else {
+                        unsafe { std::slice::from_raw_parts(text_ptr, text_len) }
+                    };
+                    let pattern_slice: &[u8] = if pattern_len == 0 {
+                        &[]
+                    } else {
+                        unsafe { std::slice::from_raw_parts(pattern_ptr, pattern_len) }
+                    };
 
                     let text = match std::str::from_utf8(text_slice) {
                         Ok(s) => s,
@@ -136,23 +149,23 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
                 }
                 """
 
-                # Count word occurrences
-                text = "the quick brown fox jumps over the lazy dog"
-                pattern = "the"
-                result = @rust regex_count_matches(
-                    pointer(Vector{UInt8}(text)), length(text),
-                    pointer(Vector{UInt8}(pattern)), length(pattern)
-                )::Int32
-                @test result == 2
-
-                # Count digits
-                text2 = "abc123def456ghi789"
-                pattern2 = "[0-9]+"
-                result2 = @rust regex_count_matches(
-                    pointer(Vector{UInt8}(text2)), length(text2),
-                    pointer(Vector{UInt8}(pattern2)), length(pattern2)
-                )::Int32
-                @test result2 == 3
+                for (text, pattern, expected) in (
+                    ("the quick brown fox jumps over the lazy dog", "the", 2),
+                    ("abc123def456ghi789", "[0-9]+", 3),
+                    ("猫と犬と猫", "猫", 2),
+                    ("", "cat", 0),
+                    ("猫", "", 2),
+                    ("", "", 1),
+                )
+                    result = GC.@preserve text pattern begin
+                        haystack = RustCall.julia_string_to_rust(text)
+                        needle = RustCall.julia_string_to_rust(pattern)
+                        @rust regex_count_matches(
+                            haystack.ptr, haystack.len, needle.ptr, needle.len
+                        )::Int32
+                    end
+                    @test result == expected
+                end
             end
 
             @testset "Email validation" begin
@@ -166,6 +179,9 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
 
                 #[no_mangle]
                 pub extern "C" fn regex_is_valid_email(ptr: *const u8, len: usize) -> bool {
+                    if len == 0 {
+                        return false;
+                    }
                     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
                     let s = match std::str::from_utf8(slice) {
                         Ok(s) => s,
@@ -178,13 +194,15 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
                 }
                 """
 
-                valid_email = "test@example.com"
-                result = @rust regex_is_valid_email(pointer(Vector{UInt8}(valid_email)), length(valid_email))::Bool
-                @test result == true
-
-                invalid_email = "not-an-email"
-                result = @rust regex_is_valid_email(pointer(Vector{UInt8}(invalid_email)), length(invalid_email))::Bool
-                @test result == false
+                for (text, expected) in (
+                    ("test@example.com", true), ("not-an-email", false), ("", false),
+                )
+                    result = GC.@preserve text begin
+                        bytes = RustCall.julia_string_to_rust(text)
+                        @rust regex_is_valid_email(bytes.ptr, bytes.len)::Bool
+                    end
+                    @test result === expected
+                end
             end
         end
     else
@@ -215,6 +233,9 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
 
                 #[no_mangle]
                 pub extern "C" fn uuid_is_valid(ptr: *const u8, len: usize) -> bool {
+                    if len == 0 {
+                        return false;
+                    }
                     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
                     let s = match std::str::from_utf8(slice) {
                         Ok(s) => s,
@@ -228,15 +249,17 @@ const RUN_CHRONO_TESTS = get(ENV, "RUSTCALL_RUN_CHRONO_TESTS", "false") == "true
                 result = @rust uuid_generate_v4_length()::UInt
                 @test result == 36
 
-                # Valid UUID
-                valid_uuid = "550e8400-e29b-41d4-a716-446655440000"
-                result = @rust uuid_is_valid(pointer(Vector{UInt8}(valid_uuid)), length(valid_uuid))::Bool
-                @test result == true
-
-                # Invalid UUID
-                invalid_uuid = "not-a-uuid"
-                result = @rust uuid_is_valid(pointer(Vector{UInt8}(invalid_uuid)), length(invalid_uuid))::Bool
-                @test result == false
+                for (text, expected) in (
+                    ("550e8400-e29b-41d4-a716-446655440000", true),
+                    ("", false),
+                    ("not-a-uuid", false),
+                )
+                    result = GC.@preserve text begin
+                        bytes = RustCall.julia_string_to_rust(text)
+                        @rust uuid_is_valid(bytes.ptr, bytes.len)::Bool
+                    end
+                    @test result === expected
+                end
             end
         end
     else

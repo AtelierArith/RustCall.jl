@@ -225,6 +225,11 @@ jobs:
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - uses: julia-actions/julia-buildpkg@v1
+      - name: Exercise benchmark entry points with small samples
+        if: matrix.threads == '4' && matrix.shard == '2'
+        env:
+          RUSTCALL_EXTRACT: ${{ github.workspace }}/deps/rustcall_extract/target/release/rustcall-extract
+        run: julia --startup-file=no --threads=3 --project=benchmark benchmark/smoke.jl
       - name: Bounds-checked state and mixed reload stress
         if: matrix.threads == '4' && matrix.shard == '1'
         env:

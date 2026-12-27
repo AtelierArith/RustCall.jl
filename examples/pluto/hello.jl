@@ -29,20 +29,16 @@ begin
 	rust"""
 	// cargo-deps: ndarray = "0.15"
 	
-	use ndarray::Array1;
-	
+	use ndarray::ArrayView1;
+
 	#[julia]
-	fn compute_sum(data: *const f64, len: usize) -> f64 {
-		unsafe {
-			let slice = std::slice::from_raw_parts(data, len);
-			let arr = Array1::from_vec(slice.to_vec());
-			arr.sum()
-		}
+	fn compute_sum(data: &[f64]) -> f64 {
+		ArrayView1::from(data).sum()
 	}
 	"""
 	# Call with Julia array
 	data = [1.0, 2.0, 3.0, 4.0, 5.0]
-	result = compute_sum(pointer(data), length(data))
+	result = compute_sum(data)
 	println(result)  # => 15.0
 end
 
