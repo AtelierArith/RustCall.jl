@@ -327,14 +327,45 @@ end
     end
 end
 
+# Git for Windows ships Bash alongside grep. A plain bash.exe on PATH
+# may be the WSL launcher, which cannot use native Windows paths.
+function _git_bash_for_lint(git, program_files)
+    roots = String[]
+    if !isnothing(git)
+        prefix = dirname(dirname(git))
+        # git.exe can be in cmd, bin or mingw64/bin.
+        push!(roots, prefix, dirname(prefix))
+    end
+    isempty(program_files) || push!(roots, joinpath(program_files, "Git"))
+    for root in roots
+        tools = joinpath(root, "usr", "bin")
+        bash = joinpath(tools, "bash.exe")
+        isfile(bash) && isfile(joinpath(tools, "grep.exe")) && return bash
+    end
+    return nothing
+end
+
+@testset "find Bash and grep from the same Git for Windows installation" begin
+    mktempdir() do dir
+        program_files = joinpath(dir, "Program Files")
+        root = joinpath(program_files, "Git")
+        tools = mkpath(joinpath(root, "usr", "bin"))
+        bash = touch(joinpath(tools, "bash.exe"))
+        @test isnothing(_git_bash_for_lint(nothing, program_files))
+        touch(joinpath(tools, "grep.exe"))
+        for bin in ("cmd", "bin", joinpath("mingw64", "bin"))
+            git = joinpath(root, bin, "git.exe")
+            @test _git_bash_for_lint(git, "") == bash
+        end
+        @test _git_bash_for_lint(nothing, program_files) == bash
+        @test isnothing(_git_bash_for_lint(nothing, ""))
+    end
+end
+
 @testset "the lint keeps short-id locations in src/artifacts/short_name.jl (#504)" begin
     lint = joinpath(pkgdir(RustCall), "scripts", "lint_artifact_identity.sh")
-    # Git for Windows supplies Bash and grep. Avoid a Windows Subsystem for
-    # Linux launcher called bash.exe, which cannot use these native paths.
     bash = if Sys.iswindows()
-        git = Sys.which("git")
-        candidate = isnothing(git) ? "" : normpath(dirname(git), "..", "bin", "bash.exe")
-        isfile(candidate) ? candidate : nothing
+        _git_bash_for_lint(Sys.which("git.exe"), get(ENV, "ProgramFiles", ""))
     else
         Sys.which("bash")
     end
@@ -347,8 +378,7 @@ end
             script = Sys.iswindows() ? replace(lint, '\\' => '/') : lint
             cmd = Cmd(`$bash $script .`; dir)
             if Sys.iswindows()
-                tools = normpath(dirname(bash), "..", "usr", "bin")
-                cmd = addenv(cmd, "PATH" => tools * ";" * ENV["PATH"])
+                cmd = addenv(cmd, "PATH" => dirname(bash) * ";" * ENV["PATH"])
             end
             return success(pipeline(cmd; stdout = devnull, stderr = devnull))
         end

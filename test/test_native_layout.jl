@@ -246,6 +246,9 @@ _toolchain_required() =
                     @test_skip "the frozen depot is writable (running as root?)"
                     return
                 end
+                @test !RustCall._depot_is_writable(frozen)
+                @test RustCall._depot_is_writable(live)
+                @test isempty(readdir(joinpath(live, "scratchspaces")))
                 script = """
                 import Scratch
                 empty!(DEPOT_PATH)
@@ -275,6 +278,7 @@ _toolchain_required() =
                                RustCall.native_product_filename(:extractor))
                 @test stale in candidates
                 @test findfirst(==(stale), candidates) > 1
+                @test read(stale, String) == "stale"
             end
         end
     end

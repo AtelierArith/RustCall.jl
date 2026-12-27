@@ -146,14 +146,13 @@ end
             write(joinpath(cache, "lib.bin"), zeros(UInt8, 100))
             hidden = mkpath(joinpath(cache, "targets", "0000000000000000", "release", "deps", "rmetaXXXX"))
             write(joinpath(hidden, "partial"), zeros(UInt8, 7))
-            # Listed but not searchable: the directory itself cannot be read
-            # (mode 000), or its files cannot be stat-ed (mode 444, #447 review).
-            # Windows supports denying a directory listing. Mode 444 also
-            # exercises the distinct POSIX notion of directory search access.
+            # Deny a directory listing (mode 000 or an exclusive handle on
+            # Windows). POSIX can also allow listing but deny stat of the
+            # entries by withholding search permission (mode 444, #447).
             modes = Sys.iswindows() ? (0o000,) : (0o000, 0o444)
             for mode in modes
                 with_fixture_permissions(hidden, mode) do
-                    if !fixture_is_read_only(hidden)
+                    if !Sys.iswindows() && !fixture_is_read_only(hidden)
                         @test_skip "a mode-$(string(mode; base = 8)) directory is still accessible here (root?)"
                     else
                         if mode == 0o000
@@ -162,6 +161,7 @@ end
                         @test RustCall.get_cache_size() == 100
                     end
                 end
+                @test RustCall.get_cache_size() == 107
             end
         end
     end
