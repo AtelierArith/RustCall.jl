@@ -9,6 +9,13 @@
 use std::cell::RefCell;
 use std::ffi::{c_int, c_void};
 
+/// CPython 3.14.0 introduced address-based stack limits without the API
+/// to update them. A change of task can abort before Python can raise an
+/// exception. The first token of `Py_GetVersion` includes the patch level.
+pub fn supports_dispatch(version: &[u8]) -> bool {
+    !version.starts_with(b"3.14.0")
+}
+
 /// `PyUnstable_ThreadState_SetStackProtection(tstate, start, size)`.
 pub type SetStackProtection = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> c_int;
 /// `PyUnstable_ThreadState_ResetStackProtection(tstate)`.
@@ -138,6 +145,16 @@ impl Drop for Restore {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn only_the_first_314_release_lacks_the_required_stack_api() {
+        assert!(supports_dispatch(b"3.13.5 (main)"));
+        assert!(!supports_dispatch(b"3.14.0 (main)"));
+        assert!(!supports_dispatch(b"3.14.0+ free-threading build"));
+        assert!(supports_dispatch(b"3.14.1 (main)"));
+        assert!(supports_dispatch(b"3.14.10 (main)"));
+        assert!(supports_dispatch(b"3.15.0 (main)"));
+    }
 
     thread_local! {
         static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };

@@ -717,29 +717,25 @@ background Python-attached safe point performs the actual decref. The wrapper
 image is process-pinned because PyO3's registered type and that safe point keep
 callbacks into it after a logical RustCall unload.
 
-Every call the wrapper attaches to Python from Julia first tells CPython which
-stack it is on (#542). A Julia task runs on a stack of its own, and CPython
-3.14 judges "close to the stack limit" against the OS thread's stack: on a task
-stack it always says yes, defers the deallocation of every container it frees
-to a list that is never drained there, and whatever those containers referenced
-— the `self` of a dispatched method call — is never released, so a Python-owned
-object's Rust `Drop` never runs. The attached closure reads the current task's
-stack bounds from Julia (`jl_active_task_stack`) and passes them to
-`PyUnstable_ThreadState_SetStackProtection` (CPython 3.14.1 and later). The
-range starts 64 KiB above the bottom Julia reports, clear of the guard region
-Julia puts at the bottom of a task stack, so that CPython's limit lies on usable
-stack and deep recursion in C raises `RecursionError` (#546). Before it detaches
-the closure puts back what the thread had: the bounds of the wrapper call it is
-nested in, if any (a wrapper call whose Python code calls Julia, which calls a
-wrapper again), or the thread's own bounds
-(`PyUnstable_ThreadState_ResetStackProtection`), so nothing else that enters
-Python on that thread (PythonCall, for example) inherits a task's stack (#547).
-These functions are looked up at run time. Python before 3.14 limits recursion
-by call count, not by address, and is unaffected. On Linux and macOS with
-CPython 3.14.1 or later this is complete. Two configurations are not covered,
-and a Python-owned object used from a task there may not be dropped until the
-process exits: **CPython 3.14.0**, which lacks the function, and **Windows** with
-CPython 3.14 or later, where the lookup is not implemented yet (#548).
+A Julia task can run on a different stack from its OS thread. CPython 3.14
+checks C recursion against stack addresses. Using the wrong bounds can abort
+a call or delay the deallocation of a dispatcher's argument containers,
+keeping the method receiver alive after `finalize` (#542).
+
+On Linux, macOS and Windows with CPython 3.14.1 or later the wrapper reads
+the current task's range from `jl_active_task_stack` and calls
+[`PyUnstable_ThreadState_SetStackProtection`](https://docs.python.org/3.14/c-api/threads.html#c.PyUnstable_ThreadState_SetStackProtection).
+The range starts 64 KiB above the bottom Julia reports, keeping CPython's
+limits clear of Julia's guard pages (#546). When the call returns or unwinds,
+the wrapper restores the enclosing call's bounds or resets them to the
+thread's defaults (#547). Windows resolves both functions in the Python DLL
+linked to the wrapper, even when it is outside `PATH`.
+
+**CPython 3.14.0** lacks the stack-switch API (#548). A wrapper call that
+requires Python dispatch raises `RustCall.RustPanicError` before Python
+initialization. Set `PYO3_PYTHON` to CPython 3.14.1 or later, or to 3.13,
+and rebuild the wrapper. Direct Rust calls remain available. CPython before
+3.14 uses a recursion count and needs no stack adjustment.
 
 ### PyO3 defaults keep their original Rust scope
 
@@ -1038,6 +1034,9 @@ Two platform differences that the plan and the link flags both encode:
   whether or not the feature is on, and the wrapper loads like any other
   `:link_libpython` build. `RustCall.extension_module_is_linkable()` is the
   predicate.
+* **Windows uses the base interpreter's import libraries.** PyO3 and
+  RustCall use `sys.base_prefix/libs`, including for virtual environments.
+  The adjacent `Lib` directory holds the Python standard library.
 * **Windows has no rpath.** `pyo3_link_rustflags` emits only `-L native=<dir>`
   there, and the wrapper imports `python3xy.dll` by name — a file that lives
   beside the interpreter, not in the `libs` directory it linked against, and

@@ -349,7 +349,11 @@ PyO3 はクレート内で生成するため `pub` 不要ですが、外のラ�
 
 `subclass`、`dict`、`weakref` は Python オブジェクト用です。`extends` では親子の状態を平坦な `Box<Child>` にせず登録済み Python 型を構築して `Py<PyAny>` を保持し、同じ値へ attach して操作します。finalizer は事前割り当てノードをロックフリーキューへ積むだけで、Python に attach した安全な時点で decref します。Python の型やコールバックが残るためイメージはプロセスに固定します。
 
-CPython 3.14 はスタックアドレスで再帰と解放の延期を判断しますが、Julia タスクは OS スレッドと別スタックです。wrapper は `jl_active_task_stack` の範囲を `PyUnstable_ThreadState_SetStackProtection` に渡します（3.14.1以降、#542）。下端のガードを避け64 KiB 上から設定し、深い C 再帰は `RecursionError` にします（#546）。再入呼び出し後は前の範囲、最外では `ResetStackProtection` でスレッドの範囲へ戻します（#547）。関数は実行時に検索します。3.14より前は呼び出し数で制限するため影響しません。Linux/macOS の3.14.1以降は対応済みですが、**3.14.0 と Windows の3.14以降**は未対応で、タスクから使う Python 所有値の Drop がプロセス終了まで遅れる場合があります（#548）。
+Julia のタスクと OS スレッドは別々のスタックを使うことがあります。CPython 3.14 はアドレスで C の再帰上限を判断するため、範囲が違うとプロセスが終了したり、引数のコンテナが解放されず、`finalize` 後もメソッドの呼び出し先が残ったりします（#542）。
+
+Linux、macOS、Windows で CPython 3.14.1 以降を使う場合、ラッパーは `jl_active_task_stack` で範囲を取得し、[`PyUnstable_ThreadState_SetStackProtection`](https://docs.python.org/3.14/c-api/threads.html#c.PyUnstable_ThreadState_SetStackProtection) に渡します。Julia のガード領域を避けるため、下端から 64 KiB 上を開始位置にします（#546）。終了時には入れ子の外側の範囲、最外ではスレッドの既定値に戻します（#547）。Windows では `PATH` の外にあっても、実際にリンクした Python DLL から関数を取得します。
+
+**CPython 3.14.0** にはスタックを切り替える API がありません（#548）。Python のディスパッチが必要な呼び出しでは、初期化前に `RustCall.RustPanicError` を返します。`PYO3_PYTHON` に CPython 3.14.1 以降または 3.13 を指定し、ラッパーを再ビルドしてください。Rust 関数の直接呼び出しは引き続き利用できます。3.14 より前の CPython は再帰の回数を使うため、この調整は不要です。
 
 ### [既定引数の Rust スコープを保つ](@id PyO3-defaults-keep-their-original-Rust-scope)
 
@@ -470,6 +474,8 @@ extension-module を外すだけでは Python なしになりません。依存�
 extension-module は Python が解決する未定義シンボルを残します。macOS では依存先の `-undefined dynamic_lookup` がラッパーへ伝わらずリンクに失敗し、強制してもデータシンボルが即時解決されるため読み込めません。Linux は共有ライブラリのリンクは通っても `_Py_Dealloc` などがなく、`RTLD_NOW` / `RTLD_LAZY` とも失敗します。使えない成果物を作る前に拒否します。
 
 ### [Windows の違い](@id Windows-is-not-Unix-here)
+
+Windows では仮想環境を使っていても、PyO3 と RustCall はベースの Python の `sys.base_prefix/libs` からインポートライブラリを探します。隣の `Lib` は Python の標準ライブラリ用です。
 
 Windows DLL はリンク時に import を解決するため、**extension-module もリンク可能**です（`extension_module_is_linkable()`）。rpath はなく `-L native=<dir>` だけを出し、生成モジュールが `plan.runtime_libraries` のフルパスで Python DLL を先に読みます。Python を問い合わせない cross/config 形式なら DLL の場所を `PATH` に用意します。
 

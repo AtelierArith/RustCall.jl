@@ -21,6 +21,7 @@ end
     suite = Dict(splitext(file)[1] => file for file in readdir(@__DIR__)
                  if startswith(file, "test_") && endswith(file, ".jl"))
     for group in (Plan.SERIAL, Plan.SHARD_TWO, Plan.PYTHON_HOST)
+        @test allunique(group)
         @test isempty(setdiff(group, keys(suite)))
     end
     parallel, serial = Plan.partition(suite, "")
@@ -29,6 +30,9 @@ end
     @test isempty(intersect(keys(parallel), keys(serial)))
     first = Plan.partition(suite, "1")
     second = Plan.partition(suite, "2")
+    @test first[2] == serial
+    @test isempty(second[2])
+    @test Set(keys(second[1])) == Set(Plan.SHARD_TWO)
     for (whole, a, b) in zip((parallel, serial), first, second)
         @test merge(a, b) == whole
         @test isempty(intersect(keys(a), keys(b)))

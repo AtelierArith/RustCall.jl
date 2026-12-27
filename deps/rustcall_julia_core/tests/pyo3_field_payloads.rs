@@ -583,6 +583,20 @@ fn julia_entered_attaches_fit_and_restore_the_stack_protection() {
     assert!(lib_rs.contains("let _stack = __rustcall_python_stack::fit_current_stack();"));
     assert!(lib_rs.contains("PyUnstable_ThreadState_SetStackProtection"));
     assert!(lib_rs.contains("PyUnstable_ThreadState_ResetStackProtection"));
+    // The Windows loader must use the interpreter the wrapper actually
+    // links, including when it came from a venv outside PATH.
+    assert!(lib_rs.contains("GetModuleHandleExA("));
+    assert!(lib_rs.contains("GetProcAddress("));
+    assert!(lib_rs.contains("libjulia.dll"));
+    assert!(lib_rs.contains("Py_GetVersion()"));
+    assert!(lib_rs.contains("CPython 3.14.0"));
+    assert_eq!(
+        lib_rs
+            .matches("::rustcall_pyo3::Python::initialize()")
+            .count(),
+        1,
+        "all dispatch paths must share the runtime check"
+    );
     // The bookkeeping is `src/python_stack.rs` as written, minus its tests
     // (#546, #547): what the wrapper runs is what that file's tests test.
     let generated: syn::File = syn::parse_str(&lib_rs).unwrap();

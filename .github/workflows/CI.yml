@@ -82,6 +82,45 @@ jobs:
       - name: Run tests
         run: cargo test --all-features
 
+  python-stack:
+    name: PyO3 task stack - CPython ${{ matrix.python }} - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The initial 3.14 release has no stack-switch API. A wrapper
+          # must report this before it can abort the Julia process.
+          - os: ubuntu-24.04
+            python: '3.14.0'
+            expect: refuse
+          - os: windows-latest
+            python: '3.14'
+            expect: dispatch
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: julia-actions/cache@v2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            deps/rustcall_helpers -> target
+            deps/rustcall_extract -> target
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Check direct calls, task dispatch and destruction
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+          RUSTCALL_EXTRACT: ${{ github.workspace }}/deps/rustcall_extract/target/release/rustcall-extract${{ runner.os == 'Windows' && '.exe' || '' }}
+          RUSTCALL_CACHE_DIR: ${{ runner.temp }}/rc
+        run: julia --threads=4 --project test/fixtures/pyo3_stack_contract.jl ${{ matrix.expect }}
+
   test:
     # Linux keeps its historical required status check name. Windows and
     # macOS required checks below aggregate the matrix results.
