@@ -47,7 +47,7 @@ HEAD_SHA=$(gh pr view <PR> --json headRefOid --jq .headRefOid)
 
 ```bash
 gh api --method GET repos/<OWNER>/<REPO>/commits/$HEAD_SHA/check-runs \
-  -f per_page=100 \
+  -f per_page=100 --paginate \
   --jq '.check_runs[] | [.id, .name, .status, .conclusion, .details_url] | @tsv'
 ```
 
@@ -83,7 +83,7 @@ check run exists yet for `HEAD_SHA`, treat that as pending too.
 List unresolved threads with their first comment:
 
 ```bash
-gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved path line comments(first:1){nodes{databaseId author{login} body}}}}}}}' \
+gh api graphql --paginate -f query='query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{databaseId author{login} body}}}}}}}' \
   -f o=<OWNER> -f r=<REPO> -F n=<PR> \
   --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)'
 ```
@@ -93,8 +93,17 @@ For each unresolved thread:
 Read the comment and cited code as part of the review-only pass below. Do not edit
 while collecting or classifying findings.
 
-Also read top-level review bodies (`gh api repos/<OWNER>/<REPO>/pulls/<PR>/reviews`)
-and add any requests without inline threads to the finding ledger.
+Read every page of top-level reviews. Match each review to its commit and
+record requests without inline threads. Earlier feedback can still need a
+reply, but only a review on the captured head can complete this round.
+
+```bash
+gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR>/reviews \
+  --jq '.[] | {commit_id, state, author: .user.login, body}'
+```
+
+If any page fails to load, keep the pass pending. An empty page of filtered
+results does not establish that later pages contain no unresolved threads.
 
 Wait until the requested Codex review for `HEAD_SHA` is complete before editing.
 Check the review status summary as well as review records and threads.

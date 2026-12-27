@@ -5,9 +5,8 @@ description: Release RustCall.jl through its registration issue, including expli
 
 # Release RustCall.jl
 
-Follow the user's requested scope and the current [AGENTS.md](../../../AGENTS.md)
-and [AGENTS.md](../../../AGENTS.md). A release request does not necessarily need
-another source change: first determine what is already on `main`.
+Follow the user's requested scope and the current [AGENTS.md](../../../AGENTS.md).
+A release request does not necessarily need another source change: first determine what is already on `main`.
 
 ## Establish the release state
 

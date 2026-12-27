@@ -13,7 +13,8 @@ const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".agents", "skills", "pr-
         expected_target = "../../.agents/skills/$skill_name"
         @test isfile(canonical)
         if islink(compatibility)
-            @test readlink(compatibility) == expected_target
+            # Windows returns native separators even for a Git link stored with slashes.
+            @test normpath(readlink(compatibility)) == normpath(expected_target)
             @test realpath(canonical) == realpath(joinpath(compatibility, "SKILL.md"))
         else
             # Git checks a symlink out as a plain file containing its target when
@@ -103,4 +104,13 @@ end
             end
         end
     end
+end
+
+@testset "PR checks, threads and reviews cover all pages" begin
+    skill = read(PR_BABYSIT_SKILL_PATH, String)
+    @test occursin(r"check-runs\s*\\\s*-f per_page=100 --paginate", skill)
+    @test occursin("gh api graphql --paginate", skill)
+    @test occursin(raw"reviewThreads(first:100,after:$endCursor)", skill)
+    @test occursin("pageInfo{hasNextPage endCursor}", skill)
+    @test occursin(r"gh api --paginate [^\n]+/reviews", skill)
 end
