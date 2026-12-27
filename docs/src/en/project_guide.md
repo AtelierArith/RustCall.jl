@@ -235,6 +235,32 @@ has. `test/test_native_layout.jl` pins all of it.
 
 ## Test Suite
 
+Julia reports skipped tests and known failures together as `Broken`. To run
+the optional tests and require zero broken results, build the native tools
+and run the full suite from the repository root.
+
+```bash
+julia --project deps/build.jl
+julia --threads=4 --project test/runtests.jl --full --jobs=2
+```
+
+`--full` activates `test/full` and installs its Julia dependencies. PythonCall
+uses CondaPkg to provision Python and NumPy by default. To use an existing
+interpreter with NumPy and a linkable Python library, set
+`JULIA_CONDAPKG_BACKEND=Null` and `JULIA_PYTHONCALL_EXE` to the interpreter's
+absolute path. This run also downloads external Cargo dependencies. The
+default `Pkg.test()` keeps those integrations optional.
+
+For the same checks through Pkg, use
+`Pkg.test(test_args=["--full", "--jobs=2"], julia_args=["--threads=4"])`.
+The Linux job in the Network integration workflow also runs the full suite.
+
+`--jobs` controls the number of worker processes. Each worker uses Julia's
+requested thread count, including workers that run one test file at a time.
+Full mode uses at least two threads and fails on any skip or known failure
+in the selected files. A platform-specific skip, such as a POSIX permissions
+test on Windows, still appears in the report.
+
 - Root entry point: `test/runtests.jl`
 - Fixture crates: `test/fixtures/sample_crate` (the `#[julia]` crate the crate-binding,
   hot-reload and static-method tests load, with test-only items such as `panicky_*`

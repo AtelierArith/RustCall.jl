@@ -361,12 +361,19 @@ end
         if !_ei_toolchain()
             @test_skip "needs a Rust toolchain"
         else
-            identity = RustCall.extractor_build_identity(_EI_CRATE; cargo = cargo())
+            # A user Cargo configuration or PYO3_PYTHON can legitimately
+            # select the bytes fallback. Still check the real locked graph,
+            # including its workspace and sources, against the plain policy.
+            env = RustCall._ei_normalize_env(copy(ENV))
+            delete!(env, "CARGO_PROFILE_RELEASE_PANIC")
+            delete!(env, "PYO3_PYTHON")
+            cmd = cargo()
+            identity = RustCall._extractor_identity_decide(
+                _EI_CRATE, RustCall._ei_packages(cmd, _EI_CRATE, env),
+                RustCall._ei_workspace_manifest(cmd, _EI_CRATE, env),
+                Pair{String, String}[], Dict{String, String}())
             @test identity.canonical
-            # Under the environment `deps/build.jl` builds with, the same digest.
-            build_env = copy(ENV); build_env["CARGO_PROFILE_RELEASE_PANIC"] = "unwind"
-            @test RustCall.extractor_build_identity(_EI_CRATE; cargo = cargo(), env = build_env).digest == identity.digest
-            @test occursin(r"^[0-9a-f]{64}$", identity.digest)
+            @test identity.digest isa String && occursin(r"^[0-9a-f]{64}$", identity.digest)
             # The extractor's own local closure: itself and `rustcall_julia_core`
             # (the macro crates are inputs of a *user's* build, covered by the
             # `sources=` fingerprint line, not of this binary).
@@ -378,13 +385,35 @@ end
             # the record beside it is the only source of the identity.
             binary = RustCall.extractor_path()
             @test !success(pipeline(`$binary source-digest`; stdout = devnull, stderr = devnull))
-            # `write_extractor_identity!` produces a record `read_extractor_identity` accepts.
-            mktempdir() do dir
-                fake = joinpath(dir, "rustcall-extract"); write(fake, "bytes")
-                written = RustCall.write_extractor_identity!(_EI_CRATE, fake; cargo = cargo())
-                @test written.digest == identity.digest
-                record = RustCall.read_extractor_identity(fake)
-                @test record !== nothing && record["source_digest"] == identity.digest && record["canonical"]
+            # Exercise both the local Cargo configuration and the Python
+            # override used by the full suite, even if it was set on entry.
+            configs = RustCall._ei_config_files(_EI_CRATE, env)
+            configured = any(p -> RustCall._ei_config_verdict(last(p)) !== nothing, configs)
+            for build_env in (env, merge(env, Dict("PYO3_PYTHON" => "python3")))
+                actual = RustCall.extractor_build_identity(_EI_CRATE; cargo = cmd, env = build_env)
+                if haskey(build_env, "PYO3_PYTHON")
+                    @test !actual.canonical && actual.digest === nothing
+                    @test occursin("PYO3_PYTHON", actual.reason)
+                elseif configured || RustCall._ei_env_verdict(build_env) !== nothing
+                    @test !actual.canonical && actual.digest === nothing
+                    @test !isempty(actual.reason)
+                else
+                    @test actual == identity
+                end
+                # deps/build.jl pins the panic strategy. It must not affect
+                # either the digest or a decision to fall back to bytes.
+                mktempdir() do dir
+                    fake = joinpath(dir, "rustcall-extract")
+                    write(fake, "bytes")
+                    pinned = merge(build_env, Dict("CARGO_PROFILE_RELEASE_PANIC" => "unwind"))
+                    written = RustCall.write_extractor_identity!(_EI_CRATE, fake; cargo = cmd, env = pinned)
+                    @test written == actual
+                    record = RustCall.read_extractor_identity(fake)
+                    @test record !== nothing
+                    @test record["canonical"] == actual.canonical
+                    @test record["source_digest"] == something(actual.digest, "")
+                    @test record["reason"] == actual.reason
+                end
             end
         end
     end
