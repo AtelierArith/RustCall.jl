@@ -1,9 +1,19 @@
 """Check local links, images and search results in Documenter's rendered pages."""
 
+import base64
 import json
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+
+
+INLINE_PNG = "data:image/png;base64,"
+
+
+def complete_png(data):
+    # An unflushed encoder can emit valid base64 but omit the last bytes
+    # of the fixed, zero-length IEND chunk. Check both ends of the stream.
+    return data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82")
 
 
 class Page(HTMLParser):
@@ -25,6 +35,11 @@ class Page(HTMLParser):
 
 
 def check_target(pages, source, href):
+    if href.startswith(INLINE_PNG):
+        try:
+            return complete_png(base64.b64decode(href[len(INLINE_PNG):], validate=True))
+        except ValueError:
+            return False
     link = urlsplit(href)
     if link.scheme or link.netloc or link.path.startswith("/"):
         return True  # External or site-wide links need a deployed site.
@@ -33,6 +48,8 @@ def check_target(pages, source, href):
         target = (source.parent / unquote(link.path)).resolve()
         if target.is_dir():  # Pretty URLs in CI.
             target /= "index.html"
+    if target.suffix.lower() == ".png":
+        return target.is_file() and complete_png(target.read_bytes())
     if target not in pages:
         return target.suffix != ".html" and target.is_file()
     return not link.fragment or unquote(link.fragment) in pages[target].ids
@@ -51,7 +68,8 @@ def check_language(root):
     for source, page in pages.items():
         for href in page.links:
             if not check_target(pages, source, href):
-                failures.append(f"{source.relative_to(root.parent).as_posix()} -> {href}")
+                label = "invalid inline PNG" if href.startswith(INLINE_PNG) else href
+                failures.append(f"{source.relative_to(root.parent).as_posix()} -> {label}")
     for entry in index:
         href = entry["location"]
         if not check_target(pages, root / "index.html", href):
