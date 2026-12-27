@@ -7,7 +7,7 @@
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "generics.jl")]
+Pages = [joinpath("src", "macros", file) for file in ("generic_types.jl", "generics.jl")]
 ```
 
 ## [`#[julia]` 関数（`src/macros/julia_functions.jl`）](@id [julia]-functions-(src/macros/julia_functions.jl))

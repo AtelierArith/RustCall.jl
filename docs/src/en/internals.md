@@ -197,7 +197,8 @@ organizational. The include order in `src/RustCall.jl` is the dependency order.
 
 | Directory | Responsibility | Entry points worth knowing |
 |-----------|----------------|----------------------------|
-| `macros/` | The user-facing macros and the manifest reader | `@rust_str` (`ruststr.jl`), `@rust` (`rustmacro.jl`), `expand_inline` / `_run_extractor` (`manifest.jl`), wrapper emission (`julia_functions.jl`), generics (`generics.jl`) |
+| `macros/` | Inline compilation and calls | `@rust_str` (`ruststr.jl`), `@rust` (`rust_call_expansion.jl`, `rustmacro.jl`), wrapper emission (`julia_functions.jl`), generics (`generics.jl`) |
+| `extractor/` | Running the extractor and reading manifests | `expand_inline` / `_run_extractor` (`manifest.jl`) |
 | `build/` | Running `rustc` and Cargo | `compile_rust_to_shared_lib` (`compiler.jl`), `create_cargo_project` / `build_cargo_project` (`cargoproject.jl`, `cargobuild.jl`), `// cargo-deps:` parsing (`dependencies.jl`) |
 | `artifacts/` | What a compiled library *is* and where it is cached | `ArtifactId` / `artifact_key` (`artifact_id.jl`), the disk cache (`cache.jl`) |
 | `loading/` | Opening, registering, replacing and retiring libraries | `load_artifact!` and `LoadPolicy` (`loadpolicy.jl`), `hot_reload.jl` |
@@ -503,14 +504,16 @@ pointer is part of the snapshot resolved *before* the call.
 
 ## `@rust`: calling a symbol by name
 
-`@rust f(args...)::T` (`src/macros/rustmacro.jl`) expands to
+`src/macros/rust_call_expansion.jl` lowers `@rust f(args...)::T` to the
+runtime dispatcher in `src/macros/rustmacro.jl`.
 
 ```julia
 RustCall._rust_call_typed_cached(CACHE, @__MODULE__, "", "f", T, args...)
 ```
 
-and `@rust f(args...)` to `_rust_call_dynamic_cached(...)`. Both use the same
-`CallTarget` machinery. The differences from a generated wrapper:
+Without a return annotation, `@rust f(args...)` expands to
+`_rust_call_dynamic_cached(...)`. Both use the same `CallTarget` machinery.
+The differences from a generated wrapper:
 
 - The name is resolved at run time through `resolve_rust_call`: the calling
   module's own blocks first (functions and generics), then every other loaded

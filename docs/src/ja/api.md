@@ -24,7 +24,7 @@ Pages = [joinpath("src", "RustCall.jl"), joinpath("src", "loading", "state.jl")]
 
 - [成果物の識別とキャッシュ](reference/artifacts.md)：`ArtifactId` / `artifact_key` による一元的な識別と Scratch.jl の保存領域（`artifact_id.jl`、`cache.jl`）。
 - [FFI の型契約](reference/ffi_contract.md)：全経路が参照する Rust ↔ Julia の型表と変換層（`ffi_contract.jl`、`typetranslation.jl`）。
-- [利用者向けの入口](reference/compilation.md)：`rust"""..."""` と `@rust`（`ruststr.jl`、`rustmacro.jl`）。
+- [利用者向けの入口](reference/compilation.md)：`rust"""..."""` と `@rust`（`ruststr.jl`、`rust_call_expansion.jl`、`rustmacro.jl`）。
 - [コンパイラとコード生成](reference/codegen.md)：`rustc`、Cargo の JSON 読み取り、`ccall` 生成（`compiler.jl`、`json.jl`、`codegen.jl`）。
 - [FFI マニフェスト](reference/manifest.md)：`rustcall-extract` のマニフェスト・インライン展開・特殊化・ツールチェーン識別（`manifest.jl`）。
 - [Cargo プロジェクトと依存関係](reference/cargo.md)：`// cargo-deps:`、依存解決、生成プロジェクトとビルドキャッシュ（`dependencies.jl`、`dependency_resolution.jl`、`cargoproject.jl`、`cargobuild.jl`）。

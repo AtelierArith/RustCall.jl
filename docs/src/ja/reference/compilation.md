@@ -14,5 +14,5 @@ Pages = [joinpath("src", "macros", "ruststr.jl")]
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "macros", "rustmacro.jl")]
+Pages = [joinpath("src", "macros", "rustmacro.jl"), joinpath("src", "macros", "rust_call_expansion.jl")]
 ```

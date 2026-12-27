@@ -243,9 +243,13 @@ end
 Generate and load bindings for an external Rust crate.
 
 # Arguments
-- `path`: Path to the Rust crate (string literal)
+- `path`: A string or an expression that evaluates to the crate path.
 
 # Options
+Specify each option at most once. Combine Cargo features in one list.
+
+- `features=["a", "b"]`: Enable these Cargo features (default: empty).
+- `default_features=false`: Disable Cargo's default features (enabled by default).
 - `name="ModuleName"`: name the generated module. It defines nothing in the
   calling module; the bindings are reached through the returned value.
 - `submodule="ModuleName"`: define the generated module under that name **in
@@ -302,41 +306,23 @@ end
 ```
 """
 macro rust_crate(path, options...)
-    module_name = nothing
-    submodule_name = nothing
-    release = true
-    cache = true
-    features = :(String[])
-    default_features = true
-    pyo3_host = false
-
+    allowed = (:name, :submodule, :release, :cache, :features, :default_features, :pyo3_host)
+    values = Dict{Symbol, Any}()
     for opt in options
-        # Every option is `key = value` with a known key (#644): a misspelt
-        # one (`relase = false`) used to be dropped and the default built.
-        (opt isa Expr && opt.head == :(=) && opt.args[1] isa Symbol) ||
+        (opt isa Expr && opt.head == :(=) && length(opt.args) == 2 && opt.args[1] isa Symbol) ||
             throw(ArgumentError("@rust_crate: expected an option `key = value`, got `$(opt)`"))
-        key = opt.args[1]
-        value = opt.args[2]
-        if key == :name
-            module_name = value
-        elseif key == :submodule
-            submodule_name = value
-        elseif key == :release
-            release = value
-        elseif key == :cache
-            cache = value
-        elseif key == :features
-            features = value
-        elseif key == :default_features
-            default_features = value
-        elseif key == :pyo3_host
-            pyo3_host = value
-        else
+        key, value = opt.args
+        key in allowed ||
             throw(ArgumentError("@rust_crate: unknown option `$(key)`; the options are " *
-                                "name, submodule, release, cache, features, " *
-                                "default_features and pyo3_host"))
-        end
+                                join(allowed, ", ", " and ")))
+        haskey(values, key) &&
+            throw(ArgumentError("@rust_crate: duplicate option `$(key)`"))
+        # Only user expressions belong to the caller. In particular the
+        # default features list must work even if the caller shadows String.
+        values[key] = esc(value)
     end
+
+    features = get(values, :features, :(()))
 
     # `__module__` is the module the macro expands in. The generated module is
     # placed inside it — hidden unless `submodule=` names it — which is what a
@@ -347,13 +333,13 @@ macro rust_crate(path, options...)
             # Every option value is the caller's expression, evaluated in the
             # caller's module (#644): `release = IS_RELEASE` names the caller's
             # constant, not one of RustCall's.
-            output_module_name = $(esc(module_name)),
-            submodule_name = $(esc(submodule_name)),
-            build_release = $(esc(release)),
-            cache_enabled = $(esc(cache)),
-            features = String[$(esc(features))...],
-            default_features = $(esc(default_features)),
-            pyo3_host = $(esc(pyo3_host)),
+            output_module_name = $(get(values, :name, nothing)),
+            submodule_name = $(get(values, :submodule, nothing)),
+            build_release = $(get(values, :release, true)),
+            cache_enabled = $(get(values, :cache, true)),
+            features = String[$features...],
+            default_features = $(get(values, :default_features, true)),
+            pyo3_host = $(get(values, :pyo3_host, false)),
             target_module = $__module__,
         )
     end

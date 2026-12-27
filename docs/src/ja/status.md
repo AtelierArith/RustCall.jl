@@ -27,7 +27,7 @@ git ls-files 'src/*.jl' 'src/**/*.jl' 'test/test_*.jl' 'benchmark/*.jl' 'deps/*/
 
 ### [Julia の入口](@id Julia-entry-points)
 
-RustCall.jl がモジュール・export・初期化、ruststr.jl が文字列処理とビルド・読み込み、rustmacro.jl が呼び出し展開を担当します。
+RustCall.jl がモジュール・export・初期化、ruststr.jl が文字列処理とビルド・読み込み、rust_call_expansion.jl が `@rust` の式の展開、rustmacro.jl がマクロの定義と実行時の呼び出し先の解決を担当します。
 
 ### [コンパイルと生成](@id Compilation-and-code-generation)
 
@@ -43,7 +43,7 @@ build/dependencies.jl と dependency_resolution.jl が依存、cargoproject.jl �
 
 ### [キャッシュとジェネリクス](@id Caching-and-generics)
 
-artifacts/cache.jl が保存、macros/generics.jl が単相化を担当します。
+`artifacts/cache.jl` がキャッシュを管理します。`macros/generic_types.jl` はトレイト境界とジェネリック関数のシグネチャを定義し、`macros/generics.jl` は関数を登録して単相化します。
 
 ## [テストと CI](@id Test-and-CI-Status)
 
