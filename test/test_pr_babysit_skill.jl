@@ -9,10 +9,18 @@ const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".agents", "skills", "pr-
 
     for skill_name in ("pr-babysit", "release-rustcall")
         canonical = joinpath(REPOSITORY_ROOT, ".agents", "skills", skill_name, "SKILL.md")
-        compatibility = joinpath(REPOSITORY_ROOT, ".claude", "skills", skill_name, "SKILL.md")
+        compatibility = joinpath(REPOSITORY_ROOT, ".claude", "skills", skill_name)
+        expected_target = "../../.agents/skills/$skill_name"
         @test isfile(canonical)
-        @test isfile(compatibility)
-        @test realpath(canonical) == realpath(compatibility)
+        if islink(compatibility)
+            @test readlink(compatibility) == expected_target
+            @test realpath(canonical) == realpath(joinpath(compatibility, "SKILL.md"))
+        else
+            # Git checks a symlink out as a plain file containing its target when
+            # core.symlinks=false (notably on some Windows installations).
+            @test isfile(compatibility)
+            @test read(compatibility, String) == expected_target
+        end
     end
 
     @test !occursin("CLAUDE.md", read(PR_BABYSIT_SKILL_PATH, String))
