@@ -1,4 +1,4 @@
-<!-- Translation source: 960be32b16e7387ce39c1f3ca662c2e057d3b9c5; English counterpart: ../en/examples.md. -->
+<!-- Translation source: ../en/examples.md. -->
 # [使用例](@id Examples)
 
 Rust 側と Julia 側を一緒に示した、単独で動く小さな例です。明記した例外を除き、ビルド時に実行して実際の出力を掲載します。
@@ -366,19 +366,22 @@ results = parse_endpoint.(["localhost:8080", "localhost", "localhost:http", ":80
 
 ## [画像処理](@id Image-processing)
 
-画像を平坦なバイトバッファにすると、Julia が画像型と表示を担当し、Rust が画素単位のループを担当できます。表示には Images.jl を使います。
+Julia で各画素を RGB 順に 3 バイトずつ並べ、Rust でそのバッファを直接書き換えます。
+画素の型には `ImageCore` を使い、処理結果は `ImageShow` と `ImageIO` で PNG として表示します。
 
-ローカルで実行するには、まず `Images` をインストールします。
+ドキュメント用の環境にはこれらのパッケージが含まれています。
+自分の RustCall 環境で試す場合は、最初に一度だけインストールしてください。
 
 ```julia
 using Pkg
-Pkg.add("Images")
+Pkg.add(["ImageCore", "ImageIO", "ImageShow"])
 ```
 
 
 ```@example imageprocessing
 using RustCall
-using Images
+using ImageCore: RGB, N0f8, red, green, blue
+import ImageIO, ImageShow
 
 # Rust converts the buffer in place. `&mut [u8]` is the Julia vector's own memory.
 rust"""
@@ -444,6 +447,7 @@ end
 # Create sample image
 width, height = 256, 256
 original_img = create_sample_image(width, height)
+@assert showable(MIME"image/png"(), original_img) # hide
 nothing # hide
 ```
 
@@ -472,7 +476,9 @@ grayscale_img
 変換結果を検証します。
 
 ```@example imageprocessing
-# Check that R, G, B are equal (grayscale property)
+# Verify every pixel and inspect one sample.
+@assert all(p -> red(p) == green(p) == blue(p), grayscale_img)
+@assert red(grayscale_img[1, 1]) < red(grayscale_img[end, end])
 sample_pixel = grayscale_img[128, 128]
 println("Sample pixel at (128, 128):")
 println("  R = $(red(sample_pixel))")
@@ -488,13 +494,14 @@ println("  Grayscale verified: ", red(sample_pixel) == green(sample_pixel) == bl
 comparison = [original_img grayscale_img]
 ```
 
-!!! note "この例の実行"
-    `servedocs()` は docs 環境から実行してください。
+!!! note "手元で画像を確認する"
+    リポジトリのルートで次のコマンドを実行してから、ブラウザーで
+    `docs/build/ja/examples.html` を開いてください。
 
-```julia
-julia --project=docs -e 'using Pkg; Pkg.instantiate()'
-julia --project=docs -e 'using LiveServer; servedocs()'
-```
+    ```sh
+    julia --project=docs -e 'using Pkg; Pkg.instantiate(); Pkg.build("RustCall")'
+    julia --project=docs docs/make.jl
+    ```
 
 ## [crates.io のクレートを使う](@id Using-crates-from-crates.io)
 

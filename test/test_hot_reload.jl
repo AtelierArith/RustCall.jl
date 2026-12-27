@@ -51,6 +51,32 @@ const SAMPLE_CRATE_PATH = joinpath(@__DIR__, "fixtures", "sample_crate")
         @test !state.enabled
     end
 
+    @testset "a watcher outlives its caller's log capture" begin
+        # Documenter captures each expression separately. Its temporary log
+        # stream can be closed before the new task writes even its first line.
+        mktempdir() do dir
+            state = RustCall.HotReloadState(dir, "", "CapturedWatcher", String[],
+                                            Dict{String, Float64}(), nothing, true, nothing)
+            caller = Test.TestLogger()
+            scans = RustCall.source_scan_count()
+            task = Base.CoreLogging.with_logger(caller) do
+                watcher = RustCall.start_watch_task(state; interval = 0.01, poll = true)
+                @test Base.CoreLogging.current_logger() === caller
+                watcher
+            end
+            try
+                @test timedwait(() -> RustCall.source_scan_count() > scans || istaskdone(task),
+                                10.0) == :ok
+                @test RustCall.source_scan_count() > scans
+                @test !istaskdone(task)
+            finally
+                RustCall.stop_watch_task(state)
+            end
+            @test istaskdone(task) && !istaskfailed(task)
+            @test isempty(caller.logs)
+        end
+    end
+
     @testset "Hot reload registry" begin
         # Clear the registry first
         empty!(RustCall.HOT_RELOAD_REGISTRY)

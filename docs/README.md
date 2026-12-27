@@ -1,8 +1,10 @@
 # Documentation languages
 
 English (`src/en`) is the source of truth. Japanese overrides live in `src/ja`
-with the same relative filenames. Each translation records its source commit in
-an HTML comment; update that marker after checking changes to the English page.
+with the same relative filenames. Keep a `<!-- Translation source: ... -->`
+comment at the top of each translation. For pages updated together, give
+the relative path to the English page. When translating a change from an
+earlier commit, include the commit ID as well.
 All English pages have Japanese counterparts, including reference introductions and
 platform/developer guides. Translations retain the examples and the technical
 conditions while using concise Japanese prose.
@@ -28,8 +30,9 @@ and section. If a translation needs a different heading ID, add the pair to
 the switcher and run `node --test docs/test_language_switcher.js`.
 Source edit links are disabled because builds use staged sources.
 
-After a build, run `python3 docs/check_links.py` to check local links and
-search results against actual HTML IDs in both languages. CI sets
+After a build, run `python3 docs/check_links.py` to check local images, links
+and search results in both languages. Run `python3 -B docs/test_check_links.py`
+to exercise the checker without building the site. CI sets
 `RUSTCALL_CHECK_DOC_LINKS=true` to run this check before deployment.
 Give headings that start with `#` an explicit `@id` so Documenter uses
 the same fragment in the HTML, permalink and search results.

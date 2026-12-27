@@ -585,38 +585,16 @@ rebuild_crate(crate_path::AbstractString; build_options::NamedTuple = crate_buil
 # ============================================================================
 
 """
-    start_watch_task(state::HotReloadState; interval::Float64=1.0)
+    start_watch_task(state::HotReloadState; interval::Float64=1.0, poll::Bool=false)
 
 Start a background task that watches for file changes.
 """
 function start_watch_task(state::HotReloadState; interval::Float64=1.0,
                           poll::Bool=false)
-    task = Task() do
-        @info "Hot reload: Watching $(state.crate_path) for changes..."
-
-        while _watch_is_enabled(state)
-            try
-                changed = if poll
-                    sleep(interval)
-                    check_for_changes(state)
-                else
-                    _await_source_change(state, interval)
-                end
-                changed || continue
-                # Debounce. An editor save is rarely one event — write to a
-                # temporary file, rename, touch — and a formatter or a
-                # multi-file refactor produces a burst. Waiting out the burst
-                # turns "two saves within 200 ms" into one rebuild instead of
-                # two, the second of which would race the first (#255).
-                _drain_source_changes(state, HOT_RELOAD_DEBOUNCE_SECONDS[])
-                reload_library(state)
-            catch e
-                e isa InterruptException && rethrow()
-                @error "Hot reload watch error: $e"
-            end
-        end
-
-        @info "Hot reload: Stopped watching $(state.lib_name)"
+    # A caller such as Documenter can close its log stream as soon as this
+    # call returns. Give the task a logger that outlives that capture.
+    task = Base.CoreLogging.with_logger(Base.CoreLogging.global_logger()) do
+        Task(() -> _watch_for_changes(state, interval, poll))
     end
     published = lock(REGISTRY_LOCK) do
         state.enabled || return false
@@ -630,6 +608,34 @@ function start_watch_task(state::HotReloadState; interval::Float64=1.0,
     # be waiting on this task; its first enabled check then exits immediately.
     schedule(task)
     return task
+end
+
+function _watch_for_changes(state, interval, poll)
+    @info "Hot reload: Watching $(state.crate_path) for changes..."
+
+    while _watch_is_enabled(state)
+        try
+            changed = if poll
+                sleep(interval)
+                check_for_changes(state)
+            else
+                _await_source_change(state, interval)
+            end
+            changed || continue
+            # Debounce. An editor save is rarely one event — write to a
+            # temporary file, rename, touch — and a formatter or a
+            # multi-file refactor produces a burst. Waiting out the burst
+            # turns "two saves within 200 ms" into one rebuild instead of
+            # two, the second of which would race the first (#255).
+            _drain_source_changes(state, HOT_RELOAD_DEBOUNCE_SECONDS[])
+            reload_library(state)
+        catch e
+            e isa InterruptException && rethrow()
+            @error "Hot reload watch error: $e"
+        end
+    end
+
+    @info "Hot reload: Stopped watching $(state.lib_name)"
 end
 
 _watch_is_enabled(state::HotReloadState) = lock(REGISTRY_LOCK) do
@@ -934,6 +940,9 @@ under `lib_name`. The build environment, Cargo configuration and toolchain are
 recorded when hot reload is enabled, and a reload under different ones is
 refused. For an `@rust_crate` module, prefer
 `enable_hot_reload_for_crate(module)`, which takes all of it from the module.
+
+The watcher and its callbacks use the global logger selected when the watcher
+starts. A manual `trigger_reload` uses the caller's logger.
 
 # Example
 ```julia
