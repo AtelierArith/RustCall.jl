@@ -30,6 +30,43 @@ using RustCall
     end
 end
 
+# With --depwarn=error, Julia reports a new binding as absent to a caller
+# in an older world. Exercise the lookup from that caller in every CI run.
+@testset "inline module state sees bindings created during a call" begin
+    script = raw"""
+    using RustCall
+    function check_main()
+        scope = Module(gensym(:InlineWorld))
+        block = RustCall.RustBlockSnapshot("", "", "", 0)
+        original = Dict("legacy" => block)
+        Core.eval(scope, :(const __RUSTCALL_LIBS = $original))
+        Core.eval(scope, :(const immediate = 14))
+        @assert RustCall._module_binding(scope, :immediate) == 14
+        @assert RustCall._module_binding(scope, :missing_name) === nothing
+        @assert RustCall._module_binding(scope, :__RUSTCALL_LIBS) === original
+
+        name = gensym(:__RUSTCALL_BLOCK_SNAPSHOT)
+        record = RustCall.ModuleBlockRecord("restored", block, ("from_snapshot",), 1)
+        Core.eval(scope, Expr(:const, Expr(:(=), name, QuoteNode(record))))
+        @assert RustCall._module_block_records(scope) == [record]
+
+        RustCall._record_module_block!(scope, "fresh", block, ("from_call",))
+        @assert Base.invokelatest(getfield, scope, :__RUSTCALL_LIBS) === original
+        libs = RustCall._module_binding(scope, :__RUSTCALL_LIBS)
+        @assert libs isa RustCall.StateView
+        @assert all(key -> libs[key] === block, ("legacy", "restored", "fresh"))
+        symbols = RustCall._module_binding(scope, :__RUSTCALL_SYMBOL_LIB)
+        @assert symbols["from_snapshot"] == "restored"
+        @assert symbols["from_call"] == "fresh"
+        @assert RustCall._module_binding(scope, :__RUSTCALL_ACTIVE_LIB)[] == "fresh"
+    end
+    check_main()
+    print("ok")
+    """
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(pkgdir(RustCall)) --depwarn=error`
+    @test readchomp(`$cmd -e $script`) == "ok"
+end
+
 struct PausedStateString <: AbstractString
     entered::Channel{Nothing}
     release::Channel{Nothing}
@@ -504,7 +541,12 @@ function _contains_mutable_registry(value, seen = IdSet{Any}())
     end
 end
 
+# The audit must also see constants that Core.eval just installed.
 function _mutable_module_registries(mod::Module)
+    return Base.invokelatest(_find_mutable_registries, mod)
+end
+
+function _find_mutable_registries(mod::Module)
     found = Symbol[]
     for name in names(mod; all = true, imported = false)
         startswith(String(name), "##meta#") && continue

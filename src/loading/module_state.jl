@@ -13,7 +13,7 @@ const MODULE_BLOCK_SEQUENCE = _state_view(:module_block_sequence, Ref(0))
 
 function _module_block_records(mod::Module)
     records = ModuleBlockRecord[]
-    for name in names(mod; all = true, imported = false)
+    for name in Base.invokelatest(names, mod; all = true, imported = false)
         startswith(String(name), "##__RUSTCALL_BLOCK_SNAPSHOT#") || continue
         value = Base.invokelatest(getfield, mod, name)
         value isa ModuleBlockRecord && push!(records, value)
@@ -67,7 +67,8 @@ function _define_module_state_views!(mod::Module)
     for (binding, kind) in ((:__RUSTCALL_LIBS, :libs),
                             (:__RUSTCALL_SYMBOL_LIB, :symbols),
                             (:__RUSTCALL_ACTIVE_LIB, :active))
-        if !isdefined(mod, binding)
+        # A legacy caller may have just created its own table.
+        if !Base.invokelatest(isdefined, mod, binding)
             view = StateView(kind, mod)
             Core.eval(mod, Expr(:const, Expr(:(=), binding, QuoteNode(view))))
         end
