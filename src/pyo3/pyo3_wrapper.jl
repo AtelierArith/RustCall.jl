@@ -688,7 +688,9 @@ function _publish_shaped_project_lease(parent::AbstractString, dir::AbstractStri
         return nothing
     end
     try
-        mv(tmp, generation_lease_path(dir); force = true)
+        # Keep the lock on this exact file through publication. A copy
+        # fallback would publish a different, unlocked file.
+        Base.rename(tmp, generation_lease_path(dir))
     catch e
         @debug "Could not publish a shaped-project lease" path = dir exception = e
         close(io)

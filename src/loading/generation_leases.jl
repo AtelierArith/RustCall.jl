@@ -236,14 +236,12 @@ function _try_lock_lease(io::IOStream)
 end
 
 """
-    _acquire_generation_lease(copy_path) -> Union{Bool, Nothing}
+    _acquire_generation_lease(copy_path) -> Union{IOStream, Symbol, Nothing}
 
-Create `<copy>.lease` and take its lock for the rest of this process's life
-(`_GENERATION_LEASES`). `true`: held. `false`: another process holds a lease
-of that name — the copy path is taken (a collision of host, pid, instance and
-generation, which the instance token makes all but impossible) and the caller
-picks another generation. `nothing`: no lease could be made or locked here;
-the caller proceeds without one, as before #321.
+Return the locked stream for `<copy>.lease`. The caller retains it only after
+the copy succeeds. A `:busy` lease belongs to another process, so the caller
+must pick another generation. Return `nothing` when locking is unavailable
+and the caller can proceed using the process table (#321).
 
 Windows is always `nothing`: it has no pid namespaces, so `_process_alive` sees
 every process on the machine and the sweep's pid fallback is exact there. A
@@ -255,7 +253,8 @@ copy name unique, so nothing is lost.
 function _acquire_generation_lease(copy_path::AbstractString)
     Sys.iswindows() && return nothing
     io = try
-        open(generation_lease_path(copy_path), "w")
+        # Opening a busy lease must leave the holder's file intact.
+        open(generation_lease_path(copy_path), "a")
     catch e
         @debug "No lease for $(copy_path): $(sprint(showerror, e))"
         return nothing
@@ -266,12 +265,22 @@ function _acquire_generation_lease(copy_path::AbstractString)
         @debug "Could not lock the lease of $(copy_path): $(sprint(showerror, e))"
         nothing
     end
-    if state === true
-        push!(_GENERATION_LEASES, io)
-        return true
-    end
+    state === true && return io
     close(io)
-    return state
+    return state === false ? :busy : nothing
+end
+
+function _discard_generation_lease(io::IOStream, copy_path::AbstractString)
+    path = generation_lease_path(copy_path)
+    try
+        # Remove only our own file, while still holding the lock. Another
+        # process may have replaced the directory entry during the copy.
+        Base.samefile(stat(io), lstat(path)) && rm(path)
+    catch err
+        @debug "Could not remove unused generation lease" path exception = err
+    finally
+        close(io)
+    end
 end
 
 """
@@ -418,6 +427,7 @@ end
 # and is then left for a later sweep.
 function _remove_generation_copy(path::AbstractString)
     try
+        isdir(path) && return nothing
         rm(path)
     catch e
         @debug "Kept generation copy $(basename(path)): $(sprint(showerror, e))"
@@ -468,19 +478,34 @@ function loadable_library_copy(built_path::AbstractString)
     built = String(built_path)
     isfile(built) || return built
     _sweep_stale_generation_copies(built)
-    copy_path = process_generation_path(built, next_reload_generation())
-    # A lease of that name held elsewhere means the path is taken by a live
-    # process this table cannot see; the counter moves on. Bounded: the
-    # instance token makes even one collision improbable.
+    # A busy lease reserves a name even before a copy appears. Check every
+    # candidate, including the last one, and never overwrite an occupied name.
     for _ in 1:8
-        _acquire_generation_lease(copy_path) === false || break
         copy_path = process_generation_path(built, next_reload_generation())
+        try
+            (ispath(copy_path) || islink(copy_path)) && continue
+            _try_copy_generation(built, copy_path) && return copy_path
+        catch e
+            e isa InterruptException && rethrow()
+            @debug "Could not copy $(built) for loading; opening it in place" exception = e
+            return built
+        end
     end
+    @debug "All generation names were occupied; opening $(built) in place"
+    return built
+end
+
+# Hold the lock from before the first byte is visible. Only a usable copy
+# needs to keep a file descriptor for the rest of the process's life.
+function _try_copy_generation(built, copy_path)
+    lease = _acquire_generation_lease(copy_path)
+    lease === :busy && return false
     try
-        cp(built, copy_path; force = true)
-        return copy_path
-    catch e
-        @debug "Could not copy $(built) for loading; opening it in place" exception = e
-        return built
+        _copy_artifact_file(built, copy_path)
+        lease === nothing || push!(_GENERATION_LEASES, lease)
+    catch
+        lease === nothing || _discard_generation_lease(lease, copy_path)
+        rethrow()
     end
+    return true
 end

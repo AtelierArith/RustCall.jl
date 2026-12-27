@@ -65,9 +65,7 @@ function _compile_generic_source(source::String, compiler::RustCompiler, context
         cached !== nothing && isfile(cached) && return cached
         # Cache publication is best-effort. Keep the successful build alive
         # after cleaning its Cargo project, as the direct rustc path does.
-        retained = joinpath(mktempdir(), basename(path))
-        cp(path, retained)
-        return retained
+        return _private_artifact_copy(path)
     catch err
         if err isa CargoBuildError && occursin("persisted Cargo.lock", err.message)
             throw(CargoBuildError(
@@ -175,8 +173,7 @@ end
 # liveness flag, exactly as a build of this instantiation would have produced.
 function _private_artifact_copy(cached::String)
     private = joinpath(mktempdir(), basename(cached))
-    cp(cached, private)
-    return private
+    return _copy_artifact_file(cached, private)
 end
 
 """

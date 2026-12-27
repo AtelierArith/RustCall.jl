@@ -21,8 +21,13 @@ it.
 function _uncached_library_home(built::AbstractString)
     home = mktempdir(get_cargo_cache_dir(); prefix = "uncached_", cleanup = false)
     kept = joinpath(home, basename(built))
-    cp(built, kept; force = true)
-    return kept
+    try
+        return _copy_artifact_file(built, kept)
+    catch
+        # Only a completed library needs to outlive the build process.
+        rm(home; recursive = true, force = true)
+        rethrow()
+    end
 end
 
 """

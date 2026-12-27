@@ -228,7 +228,7 @@ function _copy_to_relative_lib(lib_path::AbstractString, output_path::AbstractSt
     mkpath(lib_dest_dir)
     lib_dest_path = joinpath(lib_dest_dir, basename(lib_path))
     if abspath(lib_dest_path) != abspath(lib_path)
-        cp(lib_path, lib_dest_path, force = true)
+        _replace_with_copy(lib_path, lib_dest_path)
         @info "Copied library to $lib_dest_path"
     end
     return String(lib_dest_path)

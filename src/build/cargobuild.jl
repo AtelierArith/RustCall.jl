@@ -182,7 +182,7 @@ function ensure_cargo_lockfile!(project::CargoProject;
     # the identity was computed from and the file that is built are one.
     _refresh_stored_lockfile!(stored, _rustcall_release_names_in(project.path))
     if isfile(stored) && _lockfile_names_root(stored, project.name)
-        cp(stored, target; force = true)
+        _replace_with_copy(stored, target)
         return _file_content_digest(target)
     end
     # Either no resolution yet, or a file that is not this set's resolution: it
@@ -311,19 +311,14 @@ function _refresh_stored_lockfile!(stored::AbstractString, release_names; wait::
     end
     try
         isfile(stored) || return nothing
-        tmp = stored * ".refresh-$(getpid())-$(rand(UInt32))"
-        cp(stored, tmp; force = true)
-        outcome = try
-            _refresh_release_versions!(tmp; release_names)
-        catch
-            rm(tmp; force = true)
-            rethrow()
-        end
-        if outcome === :refreshed
-            mv(tmp, stored; force = true)
-        else
-            rm(tmp; force = true)
+        tmp = _publish_temp_path(stored)
+        try
+            _copy_artifact_file(stored, tmp)
+            outcome = _refresh_release_versions!(tmp; release_names)
+            outcome === :refreshed && Base.rename(tmp, stored)
             outcome === :ambiguous && rm(stored; force = true)
+        finally
+            rm(tmp; force = true)
         end
     finally
         rm(claim; force = true)
@@ -397,10 +392,9 @@ function _publish_lockfile!(stored::AbstractString, target::AbstractString;
             should_replace = replace &&
                              (root === nothing || !_lockfile_names_root(stored, root))
             if should_replace || !isfile(stored)
-                tmp = stored * ".tmp-$(getpid())-$(rand(UInt32))"
-                cp(target, tmp; force = true)
-                # Only the claim holder renames, so this replaces nothing.
-                mv(tmp, stored; force = true)
+                # The claim protects the choice of resolution. A failed
+                # copy leaves the previous entry intact.
+                _replace_with_copy(target, stored)
             end
         finally
             rm(claim; force = true)
@@ -422,7 +416,7 @@ function _publish_lockfile!(stored::AbstractString, target::AbstractString;
             "claim: $(claim)", dirname(target)))
     end
     # Whoever published, the project builds the published file.
-    cp(stored, target; force = true)
+    _replace_with_copy(stored, target)
     return _file_content_digest(target)
 end
 
