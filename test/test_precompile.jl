@@ -83,7 +83,8 @@ end
 _extractor_available() = try
     RustCall.extractor_path()
     true
-catch
+catch err
+    err isa RustCall.ExtractorError || rethrow()
     false
 end
 
@@ -134,11 +135,11 @@ end
 @testset "the crate scan path is in the package image (#449)" begin
     pkg = Base.identify_package("RustCall")
     if !_extractor_available()
-        @info "skipping the crate-scan image testset" reason = "no extractor binary"
+        @test_skip "the crate-scan image test needs the extractor"
         return
     end
     if pkg === nothing || !Base.isprecompiled(pkg)
-        @info "skipping the crate-scan image testset" reason = "RustCall is not precompiled"
+        @test_skip "the crate-scan image test needs a precompiled RustCall"
         return
     end
     crate = joinpath(@__DIR__, "fixtures", "sample_crate_pyo3_only")

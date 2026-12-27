@@ -155,7 +155,7 @@ const PYO3_MIXED_CRATE = joinpath(@__DIR__, "fixtures", "sample_crate_pyo3_mixed
         else
             @test_throws ErrorException _link_libpython_wrapper(
                 PYO3_ONLY_CRATE;
-                build_wrapper = (_; kwargs...) -> error("forced wrapper failure"))
+                build_wrapper = (_crate; kwargs...) -> error("forced wrapper failure"))
         end
     end
 
@@ -166,7 +166,7 @@ const PYO3_MIXED_CRATE = joinpath(@__DIR__, "fixtures", "sample_crate_pyo3_mixed
                 invoked = Ref(false)
                 result = @test_logs (:info, "skipping the :link_libpython wrapper testset") _link_libpython_wrapper(
                     PYO3_ONLY_CRATE;
-                    build_wrapper = (_; kwargs...) -> (invoked[] = true))
+                    build_wrapper = (_crate; kwargs...) -> (invoked[] = true))
                 @test result === nothing
                 @test !invoked[]
                 @test !_linkable_python_library(dir)

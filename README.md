@@ -129,6 +129,11 @@ julia --project -e 'using Pkg; Pkg.test()'
 julia --project=docs docs/make.jl
 ```
 
+To run the optional Cargo and PythonCall integrations and require zero
+`Broken` results, use `julia --threads=4 --project test/runtests.jl --full --jobs=2`
+after the build. The [test guide](docs/src/en/project_guide.md#test-suite)
+describes the Python setup, network requirements and file filters.
+
 The main package entry point is `src/RustCall.jl`. Runnable examples live in `examples/`.
 
 ## Acknowledgments

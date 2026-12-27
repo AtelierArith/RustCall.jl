@@ -209,12 +209,15 @@ end
     point = only(filter(s -> s.name == "Point", info.pyo3_structs))
     matched = only(filter(m -> m.name == "r#match", point.methods))
     @test matched.python_name == "match"
-    text = string(Base.remove_linenums!(Expr(:block,
-        RustCall._pyo3_host_function_expr(raw)...)))
-    @test occursin("function for_(", text)
-    # The Python attribute is `for` (spelled `var"for"` in a Julia expression).
-    @test occursin(".var\"for\"(", text)
-    @test !occursin("r#", text)
+    definition = only(RustCall._pyo3_host_function_expr(raw))
+    @test definition.args[1] == :(for_(x))
+    # Julia 1.12 prints this attribute as `.for` and 1.13 as `.var"for"`.
+    # Check the call target in the syntax tree independently of the printer.
+    calls_for(ex) = ex isa Expr &&
+        ((Meta.isexpr(ex, :call) && first(ex.args) == :(_pyo3_module().var"for")) ||
+         any(calls_for, ex.args))
+    @test calls_for(definition)
+    @test !occursin("r#", string(definition))
     text = string(RustCall.generate_pyo3_host_bindings(PYO3_HOST_CRATE))
     @test !occursin("r#", text)
     # A hand-built signature without a `python_name` is unrawed too.
@@ -1002,15 +1005,18 @@ end
     script = """
         using RustCall, PythonCall
         @rust_crate $(repr(abspath(PYO3_HOST_CRATE))) submodule="Bindings" pyo3_host=true
-        Bindings.add(Int32(2), Int32(3))
+        @assert Bindings.add(Int32(2), Int32(3)) == Int32(5)
         """
     # Coverage off in the child, for the reason `test_precompile.jl` gives.
     cmd = `$(Base.julia_cmd()) --startup-file=no --code-coverage=none --project=$(Base.active_project()) --trace-compile=$trace -e $script`
     @test success(pipeline(cmd; stdout = devnull, stderr = stderr))
     compiled = isfile(trace) ? readlines(trace) : String[]
+    @test !isempty(compiled)
     leaked = filter(line -> occursin("pyo3_host_import", line) ||
                             occursin("RustCallPyO3HostExt", line) ||
                             occursin("RustCall.build_pyo3_extension", line) ||
+                            occursin("RustCall.extract_manifest", line) ||
+                            occursin("RustCall.manifest_constraints", line) ||
                             occursin("RustCall.scan_crate", line), compiled)
     @test isempty(leaked)
     isempty(leaked) || foreach(println, leaked)

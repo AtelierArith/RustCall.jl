@@ -187,32 +187,32 @@ end
         end
     end
 
-    @testset "Read-only DEPOT_PATH[1] with a writable depot behind it (#252)" begin
+    @testset "Unwritable scratch space with a writable depot behind it (#252)" begin
         # Acceptance criterion 3 of #252. `Scratch.get_scratch!` defaults to
         # `first(DEPOT_PATH)`; RustCall scans for the first *writable* depot, so
         # a read-only depot in front (shared/HPC depots, baked container images)
         # is not fatal.
-        ro = mktempdir()
-        rw = mktempdir()
-        chmod(ro, 0o500)
-        ro_still_writable = try
-            probe = joinpath(ro, "probe")
-            touch(probe)
-            rm(probe; force = true)
-            true
-        catch
-            false
-        end
-        if Sys.iswindows() || ro_still_writable
-            # Running as root, or on a filesystem where mode bits do not deny
-            # the owner: there is no read-only directory to test against.
-            @info "Skipping read-only depot test: a 0o500 directory is still writable here"
-            chmod(ro, 0o700)
-            rm(ro; recursive = true, force = true)
-            rm(rw; recursive = true, force = true)
-        else
+        mktempdir() do root
+            ro = mkdir(joinpath(root, "first"))
+            rw = mkdir(joinpath(root, "second"))
             saved_depots = copy(DEPOT_PATH)
             try
+                chmod(ro, 0o500)
+                writable = try
+                    probe = joinpath(ro, "probe")
+                    touch(probe)
+                    rm(probe)
+                    true
+                catch err
+                    err isa Union{Base.IOError, SystemError} || rethrow()
+                    false
+                end
+                # Windows and privileged users may still be able to write
+                # here. A regular file also prevents creating scratchspaces/.
+                if Sys.iswindows() || writable
+                    chmod(ro, 0o700)
+                    write(joinpath(ro, "scratchspaces"), "occupied")
+                end
                 empty!(DEPOT_PATH)
                 append!(DEPOT_PATH, [ro, rw])
                 RustCall._reset_cache_dir_memo!()
@@ -225,7 +225,12 @@ end
                 @test isdir(dir)
                 @test startswith(dir, rw)
                 @test basename(dir) == RustCall.CACHE_SCRATCH_NAME
-                @test isempty(readdir(ro))          # the read-only depot stays empty
+                if Sys.iswindows() || writable
+                    @test readdir(ro) == ["scratchspaces"]
+                    @test read(joinpath(ro, "scratchspaces"), String) == "occupied"
+                else
+                    @test isempty(readdir(ro))
+                end
 
                 # The cache is actually usable from there.
                 write(joinpath(dir, "probe.txt"), "ok")
@@ -253,8 +258,6 @@ end
                 append!(DEPOT_PATH, saved_depots)
                 RustCall._reset_cache_dir_memo!()
                 chmod(ro, 0o700)
-                rm(ro; recursive = true, force = true)
-                rm(rw; recursive = true, force = true)
             end
         end
     end
@@ -436,11 +439,12 @@ end
         identity_ok = try
             RustCall.artifact_compiler_identity()
             true
-        catch
+        catch err
+            err isa RustCall.RustError || rethrow()
             false
         end
         if !identity_ok
-            @info "Skipping #252 key test: RustToolChain rustc/cargo unavailable"
+            @test_skip "the compiler identity in the cache key needs rustc and cargo"
         else
             identity_str = RustCall.artifact_compiler_identity()
             @test !occursin("unknown", identity_str)

@@ -6,8 +6,40 @@ using RustCall
 using Test
 
 include("source_helpers.jl")
+include("lease_holder.jl")
 
 const _GL_PROJECT = dirname(@__DIR__)
+
+@testset "concurrent first users share one generation token" begin
+    # Never reset a token that another test's live copies may still use.
+    # Give this child several first-use races, even in single-threaded CI.
+    script = raw"""
+    using RustCall
+    tokens = fill("", Threads.nthreads())
+    for _ in 1:256
+        RustCall._GENERATION_COPY_INSTANCE[] = ""
+        Threads.@threads :static for i in eachindex(tokens)
+            tokens[i] = RustCall._generation_copy_instance()
+        end
+        published = RustCall._GENERATION_COPY_INSTANCE[]
+        @assert !isempty(published) && all(==(published), tokens)
+    end
+    """
+    child = `$(Base.julia_cmd()) --startup-file=no --project=$_GL_PROJECT --threads=4`
+    @test success(`$child -e $script`)
+end
+
+@testset "Only a successful nolock response can skip a lease test" begin
+    @test with_lease_holder(identity, "print(\"nolock\")") === nothing
+    @test_throws ErrorException with_lease_holder(identity, "print(\"unexpected\")")
+    @test_throws Base.ProcessFailedException with_lease_holder(identity, "print(\"nolock\"); exit(23)")
+    failed = """
+    println("ready"); flush(stdout)
+    readline(stdin)
+    exit(23)
+    """
+    @test_throws Base.ProcessFailedException with_lease_holder(identity, failed)
+end
 
 @testset "generation copy leases (#321)" begin
     host = RustCall._generation_copy_host()
@@ -74,27 +106,21 @@ const _GL_PROJECT = dirname(@__DIR__)
             println("ready"); flush(stdout)
             readline(stdin)
             """
-            holder = open(`$(Base.julia_cmd()) --startup-file=no --project=$(_GL_PROJECT) -e $script`, "r+")
-            ready = readline(holder)
-            if ready != "ready"
-                close(holder); wait(holder)
+            held = with_lease_holder(script) do _
+                @test isfile(planted)
+                @test RustCall._lease_state(planted) === :held
+                # The sweep keeps it although `_process_alive(dead_pid)` is false.
+                RustCall._sweep_stale_generation_copies(built)
+                @test isfile(planted)
+                @test isfile(RustCall.generation_lease_path(planted))
+                # Through the public entry point too.
+                copied = RustCall.loadable_library_copy(built)
+                @test isfile(copied) && isfile(planted)
+            end
+            if held === nothing
                 @test_skip "this file system offers no advisory locking"
             else
-                try
-                    @test isfile(planted)
-                    @test RustCall._lease_state(planted) === :held
-                    # The sweep keeps it although `_process_alive(dead_pid)` is false.
-                    RustCall._sweep_stale_generation_copies(built)
-                    @test isfile(planted)
-                    @test isfile(RustCall.generation_lease_path(planted))
-                    # Through the public entry point too.
-                    copied = RustCall.loadable_library_copy(built)
-                    @test isfile(copied) && isfile(planted)
-                finally
-                    # "Container A" exits: the kernel releases its lock.
-                    close(holder)
-                    wait(holder)
-                end
+                # "Container A" has exited. The kernel releases its lock.
                 @test RustCall._lease_state(planted) === :free
                 RustCall._sweep_stale_generation_copies(built)
                 @test !isfile(planted)
@@ -127,20 +153,14 @@ const _GL_PROJECT = dirname(@__DIR__)
             println("ready"); flush(stdout)
             readline(stdin)
             """
-            holder = open(`$(Base.julia_cmd()) --startup-file=no --project=$(_GL_PROJECT) -e $script`, "r+")
-            ready = readline(holder)
-            if ready != "ready"
-                close(holder); wait(holder)
+            held = with_lease_holder(script) do _
+                copied = RustCall.loadable_library_copy(built)
+                @test copied != next
+                @test isfile(copied)
+                @test !isfile(next)
+            end
+            if held === nothing
                 @test_skip "this file system offers no advisory locking"
-            else
-                try
-                    copied = RustCall.loadable_library_copy(built)
-                    @test copied != next
-                    @test isfile(copied)
-                    @test !isfile(next)
-                finally
-                    close(holder); wait(holder)
-                end
             end
         end
     end

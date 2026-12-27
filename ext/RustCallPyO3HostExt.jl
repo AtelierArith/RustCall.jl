@@ -99,6 +99,19 @@ end
 # `precompile` compiles them without starting an interpreter, which a
 # workload here could not do.
 if ccall(:jl_generating_output, Cint, ()) == 1
+    # On Julia 1.12 loading PythonCall invalidates the full build call and
+    # two callees of the crate scan. Cache them in the extension image after
+    # the host dependencies have loaded (#449). No interpreter is started.
+    precompile(Core.kwcall,
+               (NamedTuple{(:python, :features, :default_features, :release, :cache_enabled),
+                           Tuple{String, Vector{String}, Bool, Bool, Bool}},
+                typeof(RustCall.build_pyo3_extension), String))
+    precompile(Core.kwcall,
+               (NamedTuple{(:mode, :skip_unparsable, :cfg, :cfg_text, :crate_root, :edition,
+                            :build_env),
+                           Tuple{String, Bool, Symbol, String, String, String, Nothing}},
+                typeof(RustCall.extract_manifest), Vector{String}))
+    precompile(RustCall.manifest_constraints, (Dict{String, Any},))
     precompile(RustCall.pyo3_host_import, (String,))
     # A generated `@rust_crate ... pyo3_host=true` module calls the hook with
     # `features`, `default_features` and `release` (`_pyo3_module` in
