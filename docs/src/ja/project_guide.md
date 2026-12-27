@@ -97,6 +97,31 @@ Pkg.build は helper と extractor を作り、`native_layout.jl` で配置し�
 
 ## [テスト](@id Test-Suite)
 
+Julia はスキップと既知の失敗をまとめて `Broken` と表示します。
+任意のテストも実行して `Broken` が 0 件であることを検証するには、
+リポジトリのルートで次のコマンドを実行します。
+
+```bash
+julia --project deps/build.jl
+julia --threads=4 --project test/runtests.jl --full --jobs=2
+```
+
+`--full` は `test/full` 環境を有効にし、Julia の依存パッケージをインストールします。
+既定では PythonCall が CondaPkg を通して Python と NumPy を用意します。
+NumPy とリンク可能な Python ライブラリが既にある場合は、
+`JULIA_CONDAPKG_BACKEND=Null` を設定し、`JULIA_PYTHONCALL_EXE` に Python
+実行ファイルの絶対パスを指定できます。外部クレートの取得にはネットワークを使います。
+通常の `Pkg.test()` ではこれらの統合テストは任意です。
+
+Pkg 経由で同じ検証をするには
+`Pkg.test(test_args=["--full", "--jobs=2"], julia_args=["--threads=4"])` を実行します。
+Network integration ワークフローの Linux ジョブも全件を実行します。
+
+`--jobs` はワーカープロセス数を指定します。直列実行分を含めて各ワーカーが
+Julia に指定したスレッド数を使います。`--full` では最低 2 スレッドで実行し、
+選択したテストにスキップや既知の失敗が 1 件でもあれば失敗扱いにします。
+Windows 上の POSIX 権限テストなど、環境に依存するスキップも対象です。
+
 入口は runtests.jl、fixture は注釈付き sample_crate と各 PyO3 形式です。examples はそれぞれ独自のクレートを同梱します。キャッシュ・所有権・配列・ジェネリクス・Cargo・クレート・再読み込み・回帰を検証し、docs_examples は例、Rust 属性は独自の Cargo テストを持ちます。
 
 CI では Rust ツールチェーンと helper はスキップ条件でなく**前提**です。ローカルも `RUSTCALL_REQUIRE_TOOLCHAIN=true` で同様になります。外部クレート・ndarray 等のネットワークテストは明示的な変数で有効化します。

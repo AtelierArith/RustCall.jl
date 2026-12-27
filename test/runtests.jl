@@ -1,3 +1,13 @@
+# --full opts into PythonCall and network tests without changing the default
+# package test environment. Resolve the optional environment before isolation
+# so it is reusable across runs.
+full_suite = "--full" in ARGS
+if full_suite
+    using Pkg
+    Pkg.activate(joinpath(@__DIR__, "full"))
+    Pkg.instantiate()
+end
+
 # Isolate Scratch caches before importing RustCall, including direct file runs.
 # The support directory is an implicit test-only environment, not a dependency.
 pushfirst!(LOAD_PATH, joinpath(@__DIR__, "support"))
@@ -8,7 +18,17 @@ RustCallTestDepot.isolate!()
 using RustCall
 using ParallelTestRunner
 
-args = parse_args(ARGS)
+if full_suite
+    using PythonCall
+    PythonCall.pyimport("numpy")
+    ENV["PYO3_PYTHON"] = PythonCall.python_executable_path()
+    ENV["RUSTCALL_REQUIRE_TOOLCHAIN"] = "true"
+    for suite in ("SERDE", "REGEX", "UUID", "CHRONO", "HEAVY_INTEGRATION")
+        ENV["RUSTCALL_RUN_$(suite)_TESTS"] = "true"
+    end
+end
+
+args = parse_args(filter(!=("--full"), ARGS))
 testsuite = find_tests(@__DIR__)
 serial_testsuite = Dict{String, Expr}()
 # `test_cargo` asserts that one evaluation leaves exactly **one** entry in the
@@ -53,15 +73,52 @@ if !isempty(shard)
     end
 end
 
+# CPython is process-global. A wrapper can initialize it through PyO3, after
+# which importing PythonCall in that worker can crash during PythonCall.__init__.
+# Give each file that uses the host extension its own interpreter, regardless
+# of test ordering or which files ParallelTestRunner schedules together.
+const python_host_tests = ("test_pyo3_host", "test_module_name_shadowing",
+                           "test_readonly_crate_flavours")
+const have_pythoncall = Base.find_package("PythonCall") !== nothing
+
+# Preserve the original result and fail in its own file if a nested test
+# skipped or reported a known failure. Test.get_test_counts counts both.
+if full_suite
+    for (name, body) in testsuite
+        needs_host = name in python_host_tests
+        testsuite[name] = quote
+            # Check worker isolation before any test file imports PythonCall.
+            @test RustCall.pyo3_host_available() == $needs_host
+            $body
+            let counts = Test.get_test_counts(Test.get_testset())
+                @test counts.broken + counts.cumulative_broken == 0
+            end
+        end
+    end
+end
+
 for test_name in serial_test_names
     if haskey(testsuite, test_name)
         serial_testsuite[test_name] = pop!(testsuite, test_name)
     end
 end
 
+# ParallelTestRunner starts each worker with JULIA_NUM_THREADS=1. Forward the
+# parent pool size explicitly, including for serial files such as test_cache.
+# --jobs controls the number of processes, independently of their threads.
+worker_threads = full_suite ? max(2, Threads.nthreads()) : Threads.nthreads()
+exeflags = ["--threads=$worker_threads"]
+function test_worker(name)
+    have_pythoncall && name in python_host_tests || return nothing
+    # Custom workers need the same flags as the shared worker pool.
+    return addworker(; exeflags, init_worker_code = :(import PythonCall))
+end
+
 init_code = quote
     using Test
     using RustCall
+    # A lost flag would silently skip the concurrency tests in the 4-thread CI job.
+    @test Threads.nthreads() == $worker_threads
 end
 
 parallel_error = Ref{Any}(nothing)
@@ -69,8 +126,9 @@ serial_error = Ref{Any}(nothing)
 
 if !isempty(testsuite)
     try
-        runtests(RustCall, args; testsuite, init_code)
+        runtests(RustCall, args; testsuite, init_code, exeflags, test_worker)
     catch err
+        err isa InterruptException && rethrow()
         parallel_error[] = err
     end
 end
@@ -82,7 +140,7 @@ if !isempty(serial_testsuite)
     append!(serial_argv, args.positionals)
     serial_args = parse_args(serial_argv)
     try
-        runtests(RustCall, serial_args; testsuite=serial_testsuite, init_code)
+        runtests(RustCall, serial_args; testsuite=serial_testsuite, init_code, exeflags, test_worker)
     catch err
         serial_error[] = err
     end

@@ -4,7 +4,10 @@
 # build Cargo projects against serde_json, regex, uuid and ndarray. They used
 # to run on every push, so a crates.io hiccup or rate limit turned unrelated
 # pull requests red and every run paid for the downloads. They are opt-in now,
-# and this is the job that opts in.
+# and this is the job that opts in. On Linux also run the threaded and
+# PythonCall integrations and reject any skipped or broken tests. Other
+# platforms keep the focused network tests because some unrelated tests
+# require POSIX features.
 #
 # It is deliberately **not** a required check: `continue-on-error` keeps a
 # crates.io outage from showing up as a repository-wide failure, while the run
@@ -48,7 +51,7 @@ jobs:
         run: cargo build --release
       - uses: julia-actions/julia-runtest@v1
         env:
-          JULIA_NUM_THREADS: '1'
+          JULIA_NUM_THREADS: ${{ runner.os == 'Linux' && '4' || '1' }}
           RUSTCALL_EXTRACT: ${{ github.workspace }}/deps/rustcall_extract/target/release/rustcall-extract${{ runner.os == 'Windows' && '.exe' || '' }}
           RUSTCALL_RUN_SERDE_TESTS: 'true'
           RUSTCALL_RUN_REGEX_TESTS: 'true'
@@ -56,4 +59,4 @@ jobs:
           RUSTCALL_RUN_CHRONO_TESTS: 'true'
           RUSTCALL_RUN_HEAVY_INTEGRATION_TESTS: 'true'
         with:
-          test_args: --jobs=2 test_external_crates test_ndarray test_phase4_ndarray
+          test_args: ${{ runner.os == 'Linux' && '--full --jobs=2' || '--jobs=2 test_external_crates test_ndarray test_phase4_ndarray' }}

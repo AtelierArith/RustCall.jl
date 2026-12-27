@@ -52,6 +52,13 @@ canonical `.agents/skills/` files only.
 After the build and golden tests above, run `julia --project -e 'using Pkg; Pkg.test()'`.
 To check the export contract alone, run `julia --project test/test_exports.jl`.
 
+For a run with zero `Broken` results, use
+`julia --threads=4 --project test/runtests.jl --full --jobs=2`.
+It enables the external crate and PythonCall integrations and fails on any
+skip or known failure. It needs network access on a cold cache. The
+[project guide](docs/src/en/project_guide.md#Test-Suite) covers Python setup.
+Report skipped tests separately when running the default suite.
+
 For Rust changes, run `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`
 and `cargo test --all-features` in each affected crate.
 
