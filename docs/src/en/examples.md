@@ -410,6 +410,15 @@ using Pkg
 Pkg.add(["ImageCore", "ImageIO", "ImageShow"])
 ```
 
+```@setup imageprocessing
+# Let Documenter encode the PNG. ImageShow's HTML renderer can read its
+# base64 buffer before the last bytes have been flushed.
+struct ExamplePNG{T}
+    pixels::T
+end
+Base.show(io::IO, mime::MIME"image/png", x::ExamplePNG) = show(io, mime, x.pixels)
+```
+
 ```@example imageprocessing
 using RustCall
 using ImageCore: RGB, N0f8, red, green, blue
@@ -487,6 +496,7 @@ nothing # hide
 
 ```@example imageprocessing
 original_img
+ExamplePNG(original_img) # hide
 ```
 
 Now let's convert it to grayscale using Rust:
@@ -503,6 +513,7 @@ nothing # hide
 
 ```@example imageprocessing
 grayscale_img
+ExamplePNG(grayscale_img) # hide
 ```
 
 Let's verify the grayscale conversion worked correctly:
@@ -524,6 +535,7 @@ println("  Grayscale verified: ", red(sample_pixel) == green(sample_pixel) == bl
 ```@example imageprocessing
 # Create a side-by-side comparison image
 comparison = [original_img grayscale_img]
+ExamplePNG(comparison) # hide
 ```
 
 !!! note "Previewing the images locally"
