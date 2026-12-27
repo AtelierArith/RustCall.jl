@@ -163,11 +163,11 @@ julia --project -e 'using Pkg; Pkg.test()'
 julia --project=docs docs/make.jl
 ```
 
-実装規約は CLAUDE.md にあります。Julia・Rust・拡張機能を含む `.devcontainer/` があり、VS Code Dev Container や Codespaces でも開けます。
+実装規約の唯一の正本は `AGENTS.md` です。Julia・Rust・拡張機能を含む `.devcontainer/` があり、VS Code Dev Container や Codespaces でも開けます。
 
 ## [貢献](@id Contributing)
 
-PR で変更を提出します。環境を準備し、`Pkg.test()`、Rust 変更時は Cargo 検査も実行し、CLAUDE.md に従います。専用の CONTRIBUTING.md はなく、この節が案内です。
+PR で変更を提出します。環境を準備し、`Pkg.test()`、Rust 変更時は Cargo 検査も実行し、`AGENTS.md` に従います。専用の CONTRIBUTING.md はなく、この節が案内です。
 
 ## [ライセンス](@id License)
 

@@ -4,7 +4,7 @@ This records the package-owned runtime paths inspected for the state-container
 migration. It is not a claim that arbitrary extension code can call a private
 helper, mutate exposed legacy data, or hold STATE around a public operation
 safely. The lock-ordering contract is in the `RustCallState` docstring and
-`CLAUDE.md`.
+`AGENTS.md`.
 
 ## Transaction boundaries
 

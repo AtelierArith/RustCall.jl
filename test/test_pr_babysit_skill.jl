@@ -1,6 +1,22 @@
 using Test
 
-const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".claude", "skills", "pr-babysit", "SKILL.md")
+const REPOSITORY_ROOT = normpath(joinpath(@__DIR__, ".."))
+const PR_BABYSIT_SKILL_PATH = joinpath(@__DIR__, "..", ".agents", "skills", "pr-babysit", "SKILL.md")
+
+@testset "Agent instructions and project skills have one canonical source" begin
+    @test isfile(joinpath(REPOSITORY_ROOT, "AGENTS.md"))
+    @test !ispath(joinpath(REPOSITORY_ROOT, "CLAUDE.md"))
+
+    for skill_name in ("pr-babysit", "release-rustcall")
+        canonical = joinpath(REPOSITORY_ROOT, ".agents", "skills", skill_name, "SKILL.md")
+        compatibility = joinpath(REPOSITORY_ROOT, ".claude", "skills", skill_name, "SKILL.md")
+        @test isfile(canonical)
+        @test isfile(compatibility)
+        @test realpath(canonical) == realpath(compatibility)
+    end
+
+    @test !occursin("CLAUDE.md", read(PR_BABYSIT_SKILL_PATH, String))
+end
 
 @testset "PR babysit skill review and log-search guidance" begin
     # Windows checkouts may expose CRLF even though the committed skill uses LF.
