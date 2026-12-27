@@ -561,7 +561,7 @@ else
             sandbox = Module(:PnStrictSandbox)
             Base.include(sandbox, path)
             mod = Base.invokelatest(getfield, sandbox, :PnStrict)
-            @test Base.invokelatest(getfield(mod, :pick), Int32(2)) == 3
+            @test Base.invokelatest(() -> mod.pick(Int32(2))) == 3
             try
                 PN.unload_library(Base.invokelatest(getfield, mod, :_LIB_NAME); close = true)
             catch

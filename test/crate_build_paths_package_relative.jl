@@ -58,7 +58,7 @@ end
 
             include_module = Module(gensym(:PackagePathInclude))
             Base.include(include_module, entrypoint)
-            package_module = getfield(include_module, :CbpPackageRelativePath)
+            package_module = Base.invokelatest(getfield, include_module, :CbpPackageRelativePath)
             package_relative_path = Base.invokelatest(
                 getproperty, package_module, :package_relative_path)
             @test Base.invokelatest(package_relative_path) === Int32(534)

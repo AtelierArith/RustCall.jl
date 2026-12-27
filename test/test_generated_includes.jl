@@ -69,13 +69,12 @@ include(joinpath(@__DIR__, "pyo3_wrapper_helpers.jl"))
             @test_skip "no linkable Python here"
         else
             binding = @rust_crate root
-            module_ = binding.module_ref
-            name = Base.invokelatest(getfield, module_, :_LIB_NAME)
+            name = binding._LIB_NAME
             try
                 expected = join((environment[key] for key in (
                     "CARGO_PKG_VERSION", "CARGO_PKG_AUTHORS", "CARGO_PKG_DESCRIPTION",
                     "CARGO_PKG_LICENSE_FILE", "CARGO_PKG_README", "CARGO_CRATE_NAME")), "|")
-                @test Base.invokelatest(getfield(module_, :metadata_values)) == expected
+                @test binding.metadata_values() == expected
             finally
                 RustCall.unload_library(name; close = true)
                 RustCall.close_retired_handles!(RustCall.retired_handles(name))
@@ -160,41 +159,39 @@ end
         else
             @test any(path -> Base.Filesystem.samefile(path, input), wrapper.plan.build_inputs)
             @test any(path -> Base.Filesystem.samefile(path, schema_dir), wrapper.plan.build_inputs)
-            modules = Module[]
+            lib_names = Set{String}()
             binding = @rust_crate root
-            module_ = binding.module_ref
-            push!(modules, module_)
+            push!(lib_names, binding._LIB_NAME)
             try
-                @test any(path -> Base.Filesystem.samefile(path, input),
-                          getfield(module_, :_CRATE_INPUTS))
-                @test any(path -> Base.Filesystem.samefile(path, schema),
-                          getfield(module_, :_CRATE_INPUTS))
-                @test Base.invokelatest(getfield(module_, :generated_answer)) == 42
+                inputs = binding._CRATE_INPUTS
+                @test any(path -> Base.Filesystem.samefile(path, input), inputs)
+                @test any(path -> Base.Filesystem.samefile(path, schema), inputs)
+                @test binding.generated_answer() == 42
                 path_name = Symbol(only(f.name for f in wrapper.info.julia_functions if f.name != "generated_answer"))
-                @test Base.invokelatest(getfield(module_, path_name)) == 42
+                @test getproperty(binding, path_name)() == 42
                 # The changed input is OUTSIDE the crate. Only the actual
                 # generated-source identity can invalidate this cache entry.
                 write(input, "43")
-                updated_binding = @rust_crate root
-                updated = updated_binding.module_ref
-                push!(modules, updated)
-                @test Base.invokelatest(getfield(updated, :generated_answer)) == 43
-                @test getfield(module_, :_LIB_NAME) != getfield(updated, :_LIB_NAME)
-                @test Base.invokelatest(getfield(module_, :generated_answer)) == 42
-                warm_binding = @rust_crate root
-                warm = warm_binding.module_ref
-                push!(modules, warm)
-                @test getfield(warm, :_LIB_NAME) == getfield(updated, :_LIB_NAME)
-                @test Base.invokelatest(getfield(warm, :generated_answer)) == 43
+                updated = @rust_crate root
+                push!(lib_names, updated._LIB_NAME)
+                @test updated.generated_answer() == 43
+                @test binding._LIB_NAME != updated._LIB_NAME
+                @test binding.generated_answer() == 42
+                warm = @rust_crate root
+                push!(lib_names, warm._LIB_NAME)
+                @test warm._LIB_NAME == updated._LIB_NAME
+                @test warm.generated_answer() == 43
                 file = joinpath(parent, "GeneratedBindings.jl")
                 RustCall.write_bindings_to_file(root, file; output_module_name = "GeneratedFile303")
                 holder = Module(gensym(:GeneratedFileHolder303))
                 Base.include(holder, file)
-                written = getfield(holder, :GeneratedFile303)
-                push!(modules, written)
-                @test Base.invokelatest(getfield(written, :generated_answer)) == 43
+                Base.invokelatest() do
+                    written = holder.GeneratedFile303
+                    push!(lib_names, written._LIB_NAME)
+                    @test written.generated_answer() == 43
+                end
             finally
-                for name in unique(getfield.(modules, :_LIB_NAME))
+                for name in lib_names
                     RustCall.unload_library(name; close = true)
                     RustCall.close_retired_handles!(RustCall.retired_handles(name))
                 end

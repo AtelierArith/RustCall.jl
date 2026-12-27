@@ -161,10 +161,7 @@ end
                 bindings.bump(g)
                 even = bindings.halved(g)
                 @test even.is_ok && even.value == 3
-                try
-                    RustCall.unload_library(getfield(bindings, :module_ref)._LIB_NAME; close = true)
-                catch
-                end
+                RustCall.unload_library(bindings._LIB_NAME; close = true)
             end
         end
 
