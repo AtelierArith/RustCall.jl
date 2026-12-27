@@ -477,15 +477,19 @@ const _CB_REPO = normpath(joinpath(@__DIR__, ".."))
             # must not swallow it (#647), for a function and a method alike.
             sandbox = Module(:CallbackWrittenSandbox)
             Base.include(sandbox, out)
-            written = Base.invokelatest(getfield, sandbox, only(filter(n -> n !== :CallbackWrittenSandbox &&
-                Base.invokelatest(getfield, sandbox, n) isa Module && n ∉ (:Base, :Core),
-                Base.invokelatest(names, sandbox; all = true))))
-            try
-                @test Base.invokelatest(getfield(written, :crate_apply), x -> x + 1, 4) == 50
-                tally = Base.invokelatest(getfield(written, :Tally), 6)
-                @test Base.invokelatest(getfield(written, :fold), tally, x -> x * 7) == 42
-            finally
-                RustCall.unload_library(Base.invokelatest(getfield, written, :_LIB_NAME); close = true)
+            # Enter the new world before both looking up and calling the
+            # names defined by the file.
+            Base.invokelatest() do
+                written = only(getfield(sandbox, n) for n in names(sandbox; all = true)
+                               if n ∉ (:CallbackWrittenSandbox, :Base, :Core) &&
+                                  getfield(sandbox, n) isa Module)
+                try
+                    @test written.crate_apply(x -> x + 1, 4) == 50
+                    counter = written.Tally(6)
+                    @test written.fold(counter, x -> x * 7) == 42
+                finally
+                    RustCall.unload_library(written._LIB_NAME; close = true)
+                end
             end
         end
     end

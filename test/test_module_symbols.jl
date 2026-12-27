@@ -476,10 +476,7 @@ end
                 @test call(typeof, ca) !== call(typeof, cb)
                 @test nameof(parentmodule(call(typeof, ca))) == :a
                 @test nameof(parentmodule(call(typeof, cb))) == :b
-                try
-                    RustCall.unload_library(getfield(bindings, :module_ref)._LIB_NAME; close = true)
-                catch
-                end
+                RustCall.unload_library(bindings._LIB_NAME; close = true)
             end
         end
 
@@ -616,10 +613,7 @@ end
                     call(setproperty!, ca, :v, Int32(9))
                     @test call(getproperty, ca, :v) == 9
                     @test call(getproperty, cb, :v) == 8
-                    try
-                        RustCall.unload_library(getfield(M, :module_ref)._LIB_NAME; close = true)
-                    catch
-                    end
+                    RustCall.unload_library(M._LIB_NAME; close = true)
                 end
             end
         end

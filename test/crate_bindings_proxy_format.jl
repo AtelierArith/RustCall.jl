@@ -20,15 +20,52 @@
     @test B.get(c) == Int32(101)
 end
 
+# The caller stays in its original world even though the module has just
+# acquired bindings. Exercise lookup, invocation and reflection in that caller.
+function _check_fresh_crate_bindings()
+    mod = Module(gensym(:FreshBindings))
+    Core.eval(mod, quote
+        export answer, nested
+        const private_value = 41
+        answer() = private_value + 1
+    end)
+    Core.eval(mod, :(module nested
+        export value
+        value() = 7
+    end))
+    bindings = RustCall.CrateBindings(mod)
+    @test hasproperty(bindings, :answer)
+    @test bindings.answer() == 42
+    @test bindings.private_value == 41
+    @test bindings.nested.value() == 7
+    @test :private_value ∉ names(bindings)
+    @test :private_value in propertynames(bindings, true)
+    @test names(bindings; all = true) == Base.invokelatest(names, mod; all = true)
+    @test !hasproperty(bindings, :absent_binding)
+    @test_throws "has no binding absent_binding" bindings.absent_binding
+end
+
+@testset "CrateBindings sees bindings created during the call" begin
+    _check_fresh_crate_bindings()
+end
+
 @testset "names(::CrateBindings) follows the wrapped module (#673)" begin
     RustCall.check_rustc_available() || return
-    B = @rust_crate SAMPLE_CRATE_PATH name="SampleCrateNames673"
+    function load_and_call()
+        bindings = @rust_crate SAMPLE_CRATE_PATH name="SampleCrateNames673"
+        @test hasproperty(bindings, :add)
+        @test bindings.add(Int32(4), Int32(5)) == 9
+        @test :_LIB_NAME in propertynames(bindings, true)
+        return bindings
+    end
+    B = load_and_call()
 
     @test :add in Base.names(B)
     @test :add in Base.names(B; all=true)
     @test Set(Base.names(B)) == Set(propertynames(B))
     @test Set(Base.names(B; all=true)) == Set(propertynames(B, true))
-    @test Base.names(B; all=true) == Base.names(B.module_ref; all=true)
+    @test Base.names(B; all=true) == Base.invokelatest(names, B.module_ref; all=true)
+    @test names(B; imported=true) == Base.invokelatest(names, B.module_ref; imported=true)
 end
 
 @testset "the documented bindings format is the current one (#460 review)" begin

@@ -47,17 +47,19 @@ function _wrap_crate_binding_value(bindings::CrateBindings, value)
     return value
 end
 
-function Base.getproperty(bindings::CrateBindings, name::Symbol)
-    if name === :module_ref
-        return getfield(bindings, :module_ref)
-    end
-
-    module_ref = getfield(bindings, :module_ref)
+# The caller may have loaded this module during the current call. Check
+# existence and read the binding in the same world, including for constants.
+function _lookup_crate_binding(module_ref::Module, name::Symbol)
     if !isdefined(module_ref, name)
         error("module $(nameof(module_ref)) has no binding $name")
     end
+    return getproperty(module_ref, name)
+end
 
-    value = Base.invokelatest(getproperty, module_ref, name)
+function Base.getproperty(bindings::CrateBindings, name::Symbol)
+    module_ref = getfield(bindings, :module_ref)
+    name === :module_ref && return module_ref
+    value = Base.invokelatest(_lookup_crate_binding, module_ref, name)
     if _should_proxy_crate_binding(value)
         return CrateBindingMember(bindings, name)
     end
@@ -65,10 +67,10 @@ function Base.getproperty(bindings::CrateBindings, name::Symbol)
     return _wrap_crate_binding_value(bindings, value)
 end
 
-Base.propertynames(bindings::CrateBindings, private::Bool=false) = names(getfield(bindings, :module_ref); all=private)
+Base.propertynames(bindings::CrateBindings, private::Bool=false) = names(bindings; all=private)
 
 Base.names(bindings::CrateBindings; all::Bool=false, imported::Bool=false) =
-    names(getfield(bindings, :module_ref); all=all, imported=imported)
+    Base.invokelatest(names, getfield(bindings, :module_ref); all, imported)
 
 function (member::CrateBindingMember)(args...)
     bindings = getfield(member, :bindings)

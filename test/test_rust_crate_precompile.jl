@@ -219,17 +219,17 @@ end
         # `dlopen` on a file the wrapper project's cleanup had already taken
         # with it.
         bindings = @rust_crate PRECOMP_WRAPPED_CRATE cache=false
-        generated = bindings.module_ref
-        @test isfile(generated._LIB_PATH)
+        lib_path = bindings._LIB_PATH
+        @test isfile(lib_path)
         # And the copy outlives this process: not a `mktempdir()` that is
         # cleaned at exit, but a directory under the Cargo cache that only
         # `clear_cache()` removes — a package precompiled with `cache = false`
         # is loaded by a process other than the one that made the copy.
-        @test startswith(generated._LIB_PATH, RustCall.get_cargo_cache_dir())
-        @test occursin("uncached_", generated._LIB_PATH)
+        @test startswith(lib_path, RustCall.get_cargo_cache_dir())
+        @test occursin("uncached_", lib_path)
         # The library is open, so the path named a real file at load time as
         # well as now.
-        @test generated._LIB_GEN[].handle != C_NULL
+        @test bindings._LIB_GEN[].handle != C_NULL
         # This crate exposes nothing without its `python` feature, so there is
         # no binding to call: the library and its load are the whole claim.
         @test isempty(RustCall.scan_crate(PRECOMP_WRAPPED_CRATE).julia_functions)

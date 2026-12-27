@@ -70,10 +70,9 @@ include(joinpath(@__DIR__, "pyo3_wrapper_helpers.jl"))
                     @test_skip "no linkable Python here"
                 else
                     binding = @rust_crate target
-                    module_ = binding.module_ref
-                    name = getfield(module_, :_LIB_NAME)
+                    name = binding._LIB_NAME
                     try
-                        @test Base.invokelatest(getfield(module_, :answer)) == 42
+                        @test binding.answer() == 42
                     finally
                         RustCall.unload_library(name; close = true)
                         RustCall.close_retired_handles!(RustCall.retired_handles(name))
