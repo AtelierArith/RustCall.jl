@@ -39,6 +39,8 @@ jobs:
         run: bash scripts/lint_generation_snapshot.sh src
       - name: Check that mutable registries use the Lockable state container
         run: bash scripts/lint_state_container.sh src
+      - name: Test PR status collection against offline GitHub fixtures
+        run: python3 -B .agents/skills/pr-babysit/scripts/test_pr_status.py
 
   rust-tests:
     name: Rust ${{ matrix.rust }} - ${{ matrix.os }} - ${{ matrix.crate }}

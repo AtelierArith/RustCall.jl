@@ -6,13 +6,29 @@ description: Release RustCall.jl through its registration issue, including expli
 # Release RustCall.jl
 
 Follow the user's requested scope and the current [AGENTS.md](../../../AGENTS.md).
-A release request does not necessarily need another source change: first determine what is already on `main`.
+Start with a read-only check of the source on `main`.
 
 ## Establish the release state
 
-Read `Project.toml` from the remote `main`, record its commit SHA, and confirm
-that its version matches the requested release. Check the changelog and merged
-changes since the previous registered version for the release notes. Inspect:
+Pin the remote commit before reading `Project.toml` or inspecting checks. Use
+the GitHub connector or run these commands with an authenticated GitHub CLI.
+Stop the check if a lookup fails.
+
+```sh
+repo=AtelierArith/RustCall.jl
+source_sha=$(gh api "repos/$repo/commits/main" --jq .sha)
+printf '%s\n' "$source_sha"
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  "repos/$repo/contents/Project.toml?ref=$source_sha"
+gh run list --repo "$repo" --branch main --commit "$source_sha" \
+  --workflow CI.yml --event push --json databaseId,status,conclusion,url
+gh run list --repo "$repo" --branch main --commit "$source_sha" \
+  --workflow NetworkIntegration.yml --json databaseId,event,status,conclusion,url
+```
+
+Compare the version with the request. Check the changelog and merged changes
+since the previous registered version. Inspect the following before deciding
+whether to register.
 
 - [Registration issue #229](https://github.com/AtelierArith/RustCall.jl/issues/229),
   including the latest Registrator request and response.
@@ -20,21 +36,29 @@ changes since the previous registered version for the release notes. Inspect:
   checks, and merge state.
 - The corresponding Git tag and GitHub release, if already present.
 
-If the desired version is already on `main`, register that version directly.
-Do **not** create a version-bump or changelog-only PR merely to start a release.
-An `Unreleased` heading does not by itself require a new PR. If source or version
-changes are actually needed, follow the repository's branch, test, draft-PR,
-review, and merge workflow before registration; do not commit on `main`.
+## Choose the next step
 
-If registration is already pending for the same version and intended source,
-follow that PR instead of posting another trigger. If it is already registered,
-continue with TagBot verification. Investigate a mismatched commit or failed
-request before retrying; do not repeatedly post registration commands.
+- If the version is registered, continue with TagBot verification.
+- If registration is pending for this source, follow the existing PR.
+- Investigate any mismatched commit or failed request before retrying.
+- If registration is needed and the requested version is on `main`, use that
+  source directly. An `Unreleased` heading alone needs no new PR.
+- For necessary source or version changes, use the PR loop in AGENTS.md.
+  Repeat the source check after merging.
+
+When reporting test coverage, distinguish the default CI run from a
+[full run](../../../docs/src/en/project_guide.md#test-suite). An empty
+workflow list means no matching run was found. For scheduled runs, inspect
+the actual test steps because the workflow tolerates registry failures.
+For macOS and Windows, verify that both shards completed on the same SHA.
+Claim zero `Broken` results only for a successful `--full` run on the
+intended source. Keep any missing evidence explicit.
 
 ## Register with release notes
 
-Post to **issue #229**, not to a pull request. Registrator is disabled for PR
-comments in this repository. Prefer the GitHub connector; the CLI fallback is:
+When the user has authorized registration, post to **issue #229**. Registrator
+is disabled for PR comments here. Prefer the GitHub connector. The CLI also
+accepts a prepared comment file.
 
 ```sh
 gh issue comment 229 --repo AtelierArith/RustCall.jl --body-file /tmp/rustcall-release-notes.md
