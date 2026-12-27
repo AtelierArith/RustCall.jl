@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Empty `RustVec` values remain usable until dropped. Julia keeps the owner
+  alive while Rust reads a vector or clones its contents. Iteration on a
+  dropped vector reports the error.
+- `@rust` comparisons preserve Julia type assertions on fields, indexing and
+  operators. Typed and library-qualified calls work in chained comparisons.
+  Equal generic trait bounds and type constraints now hash identically.
+- A function can load a crate, inspect its names and call the new bindings
+  immediately on Julia 1.12 and later.
+- Hot reload keeps watching when a notebook cell or documentation example
+  closes its temporary log stream.
+- Concurrent reloads agree on a single process token from first use.
+  Loading a new generation respects every busy lease, even after repeated
+  name collisions. Failed copies release their file handles and locks.
+- Library copies preserve the original bytes when a build returns a symlink.
+  Publishing files leaves existing directories intact. Failed metadata
+  writes preserve the previous record.
+- The Cargo and cache JSON reader decodes surrogate pairs and diagnoses
+  malformed escapes, numbers and invalid UTF-8 with byte positions.
+- The PythonCall extension precompiles generated host calls on Julia 1.12.
+  Windows PyO3 wrappers find the base interpreter's import libraries and
+  use CPython's task stack API where available.
+
+### Changed
+- `@rust_crate` rejects duplicate options during macro expansion.
+- Python dispatch through a native PyO3 wrapper on CPython 3.14.0 raises a
+  Julia exception to prevent a process abort when Julia switches tasks.
+  Select CPython 3.14.1 or later, or 3.13, using `PYO3_PYTHON`.
+  Direct Rust calls remain available.
+
+### Added
+- `julia --threads=4 --project test/runtests.jl --full --jobs=2` runs the
+  optional PythonCall, NumPy and external Cargo integrations. Any skipped
+  test or known failure fails this profile. All test workers now receive
+  the requested thread count.
+- English and Japanese API references include native tools and precompilation.
+  Switching languages preserves the reader's section and version.
+- The benchmark smoke test exercises array, generic and ownership examples
+  against the current checkout, including empty arrays.
+
 ## [0.10.10] - 2026-12-17
 
 ### Changed

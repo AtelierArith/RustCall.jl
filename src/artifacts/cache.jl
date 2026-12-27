@@ -572,7 +572,9 @@ function _publish_cache_file(src::AbstractString, dst::AbstractString)
     # share a temporary name, or one would truncate the other's copy.
     tmp = _publish_temp_path(dst)
     try
-        cp(src, tmp; force = true)
+        # The published library must still work when the source or a
+        # relative symlink's target disappears after the build.
+        _copy_artifact_file(src, tmp)
         try
             Base.Filesystem.hardlink(tmp, dst)
             return (path = String(dst), published = true)

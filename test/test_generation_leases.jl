@@ -106,15 +106,17 @@ end
             planted = joinpath(dir, "libns.rustcall.$(host).$(dead_pid).0badcafe.5.so")
             script = """
             using RustCall
+            lease = nothing
             if Sys.iswindows()
                 path = RustCall.loadable_library_copy($(repr(built)))
             else
                 path = $(repr(planted))
-                RustCall._acquire_generation_lease(path) === true || (print("nolock"); exit(0))
+                lease = RustCall._acquire_generation_lease(path)
+                lease isa IOStream || (print("nolock"); exit(0))
                 write(path, "planted")
             end
             println("ready"); println(path); flush(stdout)
-            readline(stdin)
+            GC.@preserve lease readline(stdin)
             """
             held = with_lease_holder(script) do holder
                 path = readline(holder)
@@ -179,9 +181,10 @@ end
             end
             script = """
             using RustCall
-            RustCall._acquire_generation_lease($(repr(next))) === true || (print("nolock"); exit(0))
+            lease = RustCall._acquire_generation_lease($(repr(next)))
+            lease isa IOStream || (print("nolock"); exit(0))
             println("ready"); flush(stdout)
-            readline(stdin)
+            GC.@preserve lease readline(stdin)
             """
             held = with_lease_holder(script) do _
                 copied = RustCall.loadable_library_copy(built)
@@ -200,6 +203,6 @@ end
         body = src[findfirst("function loadable_library_copy", src)[1]:end]
         @test findfirst("_sweep_stale_generation_copies(built)", body)[1] <
               findfirst("_acquire_generation_lease(copy_path)", body)[1] <
-              findfirst("cp(built, copy_path", body)[1]
+              findfirst("_copy_artifact_file(built, copy_path)", body)[1]
     end
 end

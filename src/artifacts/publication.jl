@@ -19,9 +19,25 @@ A failed write or rename leaves the previous entry in place. Libraries have
 separate first-publisher semantics in `_publish_cache_file`.
 """
 function _write_cache_record(write_record, path::AbstractString)
+    return _publish_replacement(tmp -> open(write_record, tmp, "w"), path)
+end
+
+# A generated project may outlive its build directory. Snapshot the bytes
+# even when Cargo or the caller supplied a relative symlink. Reject directory
+# inputs before cp can recursively copy them into a library or lockfile path.
+function _copy_artifact_file(source::AbstractString, path::AbstractString)
+    isfile(source) || throw(ArgumentError("Expected a regular file at $source"))
+    return cp(source, path; follow_symlinks = true)
+end
+
+function _replace_with_copy(source::AbstractString, path::AbstractString)
+    return _publish_replacement(tmp -> _copy_artifact_file(source, tmp), path)
+end
+
+function _publish_replacement(stage, path::AbstractString)
     tmp = _publish_temp_path(path)
     try
-        open(write_record, tmp, "w")
+        stage(tmp)
         # mv(...; force = true) can recursively remove the destination and
         # retry after a failed rename, including when it is a directory.
         return Base.rename(tmp, path)
