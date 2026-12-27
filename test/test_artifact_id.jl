@@ -721,12 +721,13 @@ _id(; kwargs...) = RustCall.ArtifactId(;
         toolchain_ok = try
             RustCall.artifact_compiler_identity()
             true
-        catch
+        catch err
+            err isa RustCall.RustError || rethrow()
             false
         end
 
         if !toolchain_ok
-            @info "Skipping #252 identity test: RustToolChain rustc/cargo unavailable"
+            @test_skip "the compiler identity test needs rustc and cargo"
         else
             identity_str = RustCall.artifact_compiler_identity()
             @test occursin("rustc=", identity_str)
@@ -1147,14 +1148,16 @@ _id(; kwargs...) = RustCall.ArtifactId(;
 
     @testset "toolchain_fingerprint() is folded in by default" begin
         # Requires the extractor binary; skip gracefully when absent.
-        fp = try
-            RustCall.toolchain_fingerprint()
-        catch
+        extractor = try
+            RustCall.extractor_path()
+        catch err
+            err isa RustCall.ExtractorError || rethrow()
             nothing
         end
-        if fp === nothing
-            @info "Skipping toolchain_fingerprint test: rustcall-extract unavailable"
+        if extractor === nothing
+            @test_skip "the toolchain fingerprint test needs the extractor"
         else
+            fp = RustCall.toolchain_fingerprint()
             id = RustCall.ArtifactId(kind = "rustc", source = "fn f() {}",
                 compiler = _FAKE_COMPILER)
             @test id.toolchain == fp

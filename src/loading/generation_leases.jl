@@ -120,12 +120,15 @@ function _generation_copy_instance()
     seed = string(entropy, ':', time_ns(), ':', getpid(), ':', _generation_copy_host(),
                   ':', objectid(Ref(0)))
     fresh = artifact_short_id(stable_content_hash(seed), GENERATION_COPY_INSTANCE_LEN) # short-id: lease
-    # Another task may have drawn one first; one token per process, so the
-    # first published wins and this task adopts it.
-    current = _GENERATION_COPY_INSTANCE[]
-    isempty(current) || return current
-    _GENERATION_COPY_INSTANCE[] = fresh
-    return _GENERATION_COPY_INSTANCE[]
+    # StateView locks individual reads and writes. The final check and
+    # publication must be one transaction, or two first callers can return
+    # different tokens. Keep the file and host queries outside this lock.
+    return lock(REGISTRY_LOCK) do
+        current = _GENERATION_COPY_INSTANCE[]
+        isempty(current) || return current
+        _GENERATION_COPY_INSTANCE[] = fresh
+        return fresh
+    end
 end
 
 """

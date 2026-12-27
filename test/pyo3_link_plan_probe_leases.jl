@@ -1,4 +1,5 @@
 # Component tests loaded by test_pyo3_link_plan.jl.
+include("lease_holder.jl")
 
 @testset "PyO3 link plan: probe leases" begin
     @testset "a project is claimed before it is visible (#437)" begin
@@ -105,31 +106,28 @@
             if lease === nothing
                 print("nolock"); flush(stdout); exit(0)
             end
-            println(dir); flush(stdout)
+            println("ready"); println(dir); flush(stdout)
             readline(stdin)          # paused before the directory is made
             mkpath(dir)
             println("made"); flush(stdout)
             readline(stdin)          # paused while the claim is held
             """
-            holder = open(`$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -e $script`, "r+")
-            line = readline(holder)
-            if line == "nolock" || isempty(line)
-                close(holder); wait(holder)
+            held = with_lease_holder(script) do holder
+                dir = readline(holder)
+                @test dirname(dir) == parent
+                @test !isdir(dir)
+                @test RustCall._sweep_abandoned_projects(parent) == 0
+                @test isfile(RustCall.generation_lease_path(dir))
+                println(holder, "go"); flush(holder)
+                @test readline(holder) == "made"
+                @test isdir(dir)
+                @test RustCall._sweep_abandoned_projects(parent) == 0
+                return dir
+            end
+            if held === nothing
                 @test_skip "no advisory locking here"
             else
-                dir = line
-                try
-                    @test !isdir(dir)
-                    @test RustCall._sweep_abandoned_projects(parent) == 0
-                    @test isfile(RustCall.generation_lease_path(dir))
-                    println(holder, "go"); flush(holder)
-                    @test readline(holder) == "made"
-                    @test isdir(dir)
-                    @test RustCall._sweep_abandoned_projects(parent) == 0
-                finally
-                    close(holder)        # the owner dies, running no `finally`
-                    wait(holder)
-                end
+                dir = something(held)
                 @test RustCall._lease_state(dir) === :free
                 @test RustCall._sweep_abandoned_projects(parent) == 1
                 @test !isdir(dir)
@@ -195,20 +193,15 @@
             println("ready"); flush(stdout)
             readline(stdin)
             """
-            holder = open(`$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -e $script`, "r+")
-            ready = readline(holder)
-            if ready != "ready"
-                close(holder); wait(holder)
+            held = with_lease_holder(script) do _
+                @test RustCall._lease_state(guarded) === :held
+                # The name's pid reads as dead here. The lease keeps it.
+                @test RustCall._sweep_abandoned_projects(parent) == 0
+                @test isdir(guarded)
+            end
+            if held === nothing
                 @test_skip "this file system offers no advisory locking"
             else
-                try
-                    @test RustCall._lease_state(guarded) === :held
-                    # The name's pid reads as dead here; the lease keeps it.
-                    @test RustCall._sweep_abandoned_projects(parent) == 0
-                    @test isdir(guarded)
-                finally
-                    close(holder); wait(holder)
-                end
                 # The owner is gone: the free lease lets the sweep take it at
                 # once — there is no create-to-lock window to wait out.
                 @test RustCall._lease_state(guarded) === :free

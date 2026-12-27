@@ -9,10 +9,8 @@
 # platforms keep the focused network tests because some unrelated tests
 # require POSIX features.
 #
-# It is deliberately **not** a required check: `continue-on-error` keeps a
-# crates.io outage from showing up as a repository-wide failure, while the run
-# is still visible in the Actions tab. It can also be started by hand from
-# there (`workflow_dispatch`) before a release.
+# Scheduled runs tolerate registry outages. Manual runs report failures so
+# a pre-release check can distinguish a complete run from a failed step.
 name: Network integration
 
 on:
@@ -23,21 +21,26 @@ on:
 
 jobs:
   network-integration:
-    name: Network integration - ${{ matrix.os }}
+    name: Network integration - Julia ${{ matrix.julia }} - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: true
+    continue-on-error: ${{ github.event_name == 'schedule' }}
     strategy:
       fail-fast: false
       matrix:
+        julia: ['1']
         os:
           - ubuntu-latest
           - macos-latest
           - windows-latest
+        # Exercise PythonCall and generated bindings at the lower bound.
+        include:
+          - os: ubuntu-latest
+            julia: '1.12.0'
     steps:
       - uses: actions/checkout@v6
       - uses: julia-actions/setup-julia@v2
         with:
-          version: '1'
+          version: ${{ matrix.julia }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: julia-actions/cache@v2
       - uses: Swatinem/rust-cache@v2

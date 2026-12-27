@@ -233,7 +233,7 @@ end
         @test Core.eval(scope, :($b.n)) == 42
         @test Core.eval(scope, :($a.n)) == 21
     else
-        @info "Skipping the Self-returning method call: rustc unavailable"
+        @test_skip "the Self-returning method call needs rustc"
     end
 end
 

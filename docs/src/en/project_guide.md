@@ -253,13 +253,20 @@ default `Pkg.test()` keeps those integrations optional.
 
 For the same checks through Pkg, use
 `Pkg.test(test_args=["--full", "--jobs=2"], julia_args=["--threads=4"])`.
-The Linux job in the Network integration workflow also runs the full suite.
+The Network integration workflow runs the full suite on Linux with Julia
+1.12.0 and the current stable release. Manual runs report a failed job if
+an integration fails, including when a registry is unavailable.
 
 `--jobs` controls the number of worker processes. Each worker uses Julia's
 requested thread count, including workers that run one test file at a time.
 Full mode uses at least two threads and fails on any skip or known failure
 in the selected files. A platform-specific skip, such as a POSIX permissions
 test on Windows, still appears in the report.
+
+Use `--list` to see test names. You can select files by prefix, for example
+`--full test_pyo3_host test_pyo3_wrapper`. In full mode every requested
+prefix must match a test, and at least one file must remain after filtering
+and sharding. A misspelled name fails the run even if another prefix matched.
 
 - Root entry point: `test/runtests.jl`
 - Fixture crates: `test/fixtures/sample_crate` (the `#[julia]` crate the crate-binding,
