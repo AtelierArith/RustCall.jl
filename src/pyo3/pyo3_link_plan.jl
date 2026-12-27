@@ -918,7 +918,7 @@ cannot be found. Consulted in order:
 1. `ENV["RUSTCALL_PYTHON_LIBDIR"]` — an explicit override always wins;
 2. CondaPkg's environment, when `CondaPkg` is already loaded (PythonCall users);
 3. macOS only: `sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX")`, the
-   directory *containing* `Python3.framework`;
+   directory *containing* `Python.framework` or `Python3.framework`;
 4. `python3-config --ldflags`, taking its `-L` directory;
 5. `sysconfig.get_config_var("LIBDIR")` of `python3`.
 

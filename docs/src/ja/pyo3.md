@@ -424,7 +424,12 @@ plan.reason                      # why this mode was chosen
 
 ### [link_libpython に必要なもの](@id What-a-:link_libpython-build-needs-from-the-machine)
 
-Linux は `libpython3.x.so`、macOS は `.dylib` または `Python3.framework`（その親の prefix）、Windows は import ライブラリ `python3xy.lib` が必要です。Windows の実行時 DLL は別で、インタープリターの隣にあるものを先に開きます。
+Linux では `libpython3.x.so`、macOS では `libpython3.x.dylib` または Python のフレームワーク、
+Windows ではインポートライブラリ `python3xy.lib` が必要です。
+macOS の `PYTHONFRAMEWORKPREFIX` は `Python.framework`（Homebrew）または
+`Python3.framework`（Xcode）の親ディレクトリです。テストではフレームワークの直下と
+`Versions/<バージョン>` の下でライブラリ本体を探します。
+Windows ではインタープリターの隣にある実行時 DLL も先に開きます。
 
 ディレクトリも Python もなければ計画が拒否します。Python はあるが開発ライブラリがなければ、計画はディレクトリ存在だけを認めた後にリンカーが失敗します。`python3-dev` / `python3-devel`、またはライブラリ付きの Python を `PYO3_PYTHON` / `RUSTCALL_PYTHON_LIBDIR` で指定します。
 
