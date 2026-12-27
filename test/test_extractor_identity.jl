@@ -307,7 +307,7 @@ end
         end
     end
 
-    # `deps/build.jl` includes `extractor_identity.jl` alone, so the release
+    # `deps/build.jl` includes `extractor_identity.jl` directly, so the release
     # crates and the lockfile rewrite exist on both sides; neither may drift
     # from the artifact identity's (#649).
     @testset "one release-crate list, one lockfile rewrite (#649)" begin
@@ -405,8 +405,13 @@ end
                 mktempdir() do dir
                     fake = joinpath(dir, "rustcall-extract")
                     write(fake, "bytes")
+                    # A fixed staging path per pid lets two tasks truncate
+                    # each other's work. Leave another task's file untouched.
+                    old_tmp = joinpath(dir, RustCall.EXTRACTOR_IDENTITY_FILENAME) * ".tmp-$(getpid())"
+                    write(old_tmp, "pending")
                     pinned = merge(build_env, Dict("CARGO_PROFILE_RELEASE_PANIC" => "unwind"))
                     written = RustCall.write_extractor_identity!(_EI_CRATE, fake; cargo = cmd, env = pinned)
+                    @test isfile(old_tmp) && read(old_tmp, String) == "pending"
                     @test written == actual
                     record = RustCall.read_extractor_identity(fake)
                     @test record !== nothing

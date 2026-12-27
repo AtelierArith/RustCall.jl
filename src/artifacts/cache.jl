@@ -465,18 +465,6 @@ function _compute_file_checksum(path::String)::String
 end
 
 """
-    _publish_temp_path(path) -> String
-
-The temporary file a publisher writes before renaming it onto `path`. Unique
-per process and per call: a fixed `path * ".tmp"` is shared by two publishers
-of the same key — two sessions, or two tasks — and one then truncates or
-renames away the other's half-written file (#394, #460). Every
-write-then-rename in the cache takes its name from here.
-"""
-_publish_temp_path(path::AbstractString) =
-    string(path, ".", getpid(), ".", string(rand(UInt64), base = 16), ".tmp")
-
-"""
     _save_checksum(cache_key::String, lib_path::String)
 
 Save a SHA-256 checksum file alongside a cached library.
@@ -484,13 +472,9 @@ Save a SHA-256 checksum file alongside a cached library.
 function _save_checksum(cache_key::String, lib_path::String)
     checksum = _compute_file_checksum(lib_path)
     checksum_path = lib_path * ".sha256"
-    # Unique per process and per call: a fixed `.tmp` is shared by two
-    # publishers of the same key, and one then truncates the other's (#394).
-    tmp_path = _publish_temp_path(checksum_path)
-    open(tmp_path, "w") do io
+    return _write_cache_record(checksum_path) do io
         println(io, checksum)
     end
-    mv(tmp_path, checksum_path, force=true)
 end
 
 """
@@ -586,7 +570,7 @@ function _publish_cache_file(src::AbstractString, dst::AbstractString)
     mkpath(dirname(dst))
     # Unique per process *and* per call: two publishers of one key must not
     # share a temporary name, or one would truncate the other's copy.
-    tmp = string(dst, ".", getpid(), ".", string(rand(UInt64), base = 16), ".tmp")
+    tmp = _publish_temp_path(dst)
     try
         cp(src, tmp; force = true)
         try
@@ -705,10 +689,6 @@ function _save_cache_metadata_unlocked(cache_key::String, metadata::CacheMetadat
     metadata_dir = get_metadata_dir()
     metadata_path = joinpath(metadata_dir, "$(cache_key).json")
 
-    # Write to a temp file first, then atomically rename to prevent partial
-    # reads. The name is unique per process and per call, or two publishers of
-    # one key share it and one truncates the other's (#394).
-    tmp_path = _publish_temp_path(metadata_path)
     # A flat JSON object, every value escaped (`_json_write_string`, #646) so a
     # `"` or `\` in a field cannot end its string early.
     fields = (
@@ -718,7 +698,7 @@ function _save_cache_metadata_unlocked(cache_key::String, metadata::CacheMetadat
         "target_triple" => metadata.target_triple,
         "created_at" => string(metadata.created_at),
     )
-    open(tmp_path, "w") do io
+    return _write_cache_record(metadata_path) do io
         println(io, "{")
         for (k, v) in fields
             print(io, "  ")
@@ -737,7 +717,6 @@ function _save_cache_metadata_unlocked(cache_key::String, metadata::CacheMetadat
         println(io, "]")
         println(io, "}")
     end
-    mv(tmp_path, metadata_path, force=true)
 end
 
 """

@@ -23,5 +23,5 @@ Pages = [joinpath("src", "artifacts", "short_name.jl")]
 
 ```@autodocs
 Modules = [RustCall]
-Pages = [joinpath("src", "artifacts", "cache.jl")]
+Pages = [joinpath("src", "artifacts", "cache.jl"), joinpath("src", "artifacts", "publication.jl")]
 ```
